@@ -75,6 +75,7 @@ INSTANCE=uuid.uuid4().hex
 STARTED=time.monotonic()
 HANDLE_MAP={}
 HANDLE_INDEX={}
+HANDLE_DOC={}
 HTTP=None
 TOKEN=None
 WRITE=False
@@ -371,6 +372,29 @@ def alive(obj):
     try:return bool(obj.IsAlive())
     except ReferenceError:return False
 
+def owner(obj):
+    """Document that holds an entity. None when it was removed or replaced by an undo."""
+    try:return obj.GetDocument()
+    except (AttributeError,ReferenceError):return None
+
+def scene_entities(doc):
+    """Everything in a document that can have a handle."""
+    take=doc.GetTakeData()
+    roots=[obj for obj,_,_ in hierarchy(doc.GetFirstObject())]
+    for obj in [*roots,*(tag for obj in roots for tag in obj.GetTags()),*doc.GetMaterials()]:
+        yield obj
+        for shader,_,_ in hierarchy(obj.GetFirstShader()):yield shader
+    for first in (doc.GetLayerObjectRoot().GetDown(),doc.GetFirstRenderData(),take.GetMainTake() if take else None):
+        for obj,_,_ in hierarchy(first):yield obj
+
+def undo_twin(doc,old):
+    """An undo swaps an entity for a twin with the same internal ID. Only a single exact match is accepted."""
+    uid=unique_key(old);kind=old.GetType()
+    found=[x for x in scene_entities(doc) if x.GetType()==kind and unique_key(x)==uid] if isinstance(uid,bytes) else []
+    if not found:raise ValueError("Entity no longer exists")
+    if len(found)>1:raise ValueError("Entity changed after an undo; list entities again")
+    return found[0]
+
 def handle(obj):
     if obj is None:return None
     uid=unique_key(obj);keys=HANDLE_INDEX.setdefault(uid,[])
@@ -379,12 +403,13 @@ def handle(obj):
         try:
             if old is not None and old==obj:return key
         except ReferenceError:old=None
-        if old is None:keys.remove(key);HANDLE_MAP.pop(key,None)
+        if old is None:keys.remove(key);HANDLE_MAP.pop(key,None);HANDLE_DOC.pop(key,None)
     if len(HANDLE_MAP)>=200000:
-        for key in [k for k,o in HANDLE_MAP.items() if not alive(o)]:del HANDLE_MAP[key]
+        for key in [k for k,o in HANDLE_MAP.items() if not alive(o)]:del HANDLE_MAP[key];HANDLE_DOC.pop(key,None)
         if len(HANDLE_MAP)>=200000:raise RuntimeError("Handle limit reached; restart bridge")
     key=uuid.uuid4().hex
     HANDLE_MAP[key]=obj;keys.append(key)
+    HANDLE_DOC[key]=owner(obj)
     return key
 
 def resolve(key,document=False):
@@ -393,9 +418,12 @@ def resolve(key,document=False):
     if document:
         if not any(obj==x for x in docs()):raise ValueError("Document closed")
     else:
+        doc=active();home=owner(obj)
         try:
-            if obj.GetDocument()!=active():raise ValueError("Entity is not in the active document")
+            if home is None and HANDLE_DOC.get(key)==doc:HANDLE_MAP[key]=obj=undo_twin(doc,obj)
+            elif home!=doc:raise ValueError("Entity is not in the active document")
         except ReferenceError:raise ValueError("Entity no longer exists")
+        HANDLE_DOC[key]=doc
     return obj
 
 def meta(obj,parent=None,depth=0,kind=None):
@@ -461,8 +489,7 @@ def lookup_object_path(doc,path):
 
 def sample_transforms(doc,obj,frames,space):
     # Never scrub the user's scene or evaluate arbitrary scene expressions/generators.
-    for flag in ("CHECKISRUNNING_EXTERNALRENDERING","CHECKISRUNNING_INTERNALRENDERING"):
-        if c4d.CheckIsRunning(getattr(c4d,flag)):raise RuntimeError("Cinema 4D is busy; no sample taken")
+    require_idle("no sample was taken")
     if not 1<=len(frames)<=100:raise ValueError("Sample 1–100 frames at a time")
     clone=doc.GetClone()
     if not clone:raise RuntimeError("Could not clone document")
@@ -474,11 +501,14 @@ def sample_transforms(doc,obj,frames,space):
         out.append({"frame":frame,**xform(target,space)})
     return {"space":space,"samples":out,"note":"Keyframed transforms only; expressions, simulations and generator caches were not evaluated."}
 
+def require_idle(outcome):
+    running=render_running_flags()
+    for name,what in (("external","a Picture Viewer render is running"),("editor","a viewport render is running")):
+        if running[name]:raise RuntimeError(f"Cinema 4D is busy: {what}; {outcome}. Try again when it ends.")
+
 def check_write():
     if not WRITE:raise PermissionError("Write operations disabled. Enable explicitly from Extensions > Moosh MCP: Toggle Write Access.")
-    for s in ("CHECKISRUNNING_EXTERNALRENDERING","CHECKISRUNNING_INTERNALRENDERING","CHECKISRUNNING_PAINTER"):
-        n=getattr(c4d,s,None)
-        if n is not None and c4d.CheckIsRunning(n):raise RuntimeError("Cinema 4D is busy; no edit was made")
+    require_idle("no edit was made")
 def change(doc,obj,fn):
     global LAST_UNDO
     check_write()
@@ -1787,6 +1817,22 @@ def set_snapshot_editor_camera(source,snapshot):
     if render_view.GetSceneCamera(snapshot)!=copy:raise RuntimeError("Snapshot refused editor camera")
     return bd.GetFrame()
 
+PREVIEW_MAX=1024
+def preview_size(width,height):
+    """Fit a preview into the size limit without changing its proportions."""
+    scale=min(1.0,PREVIEW_MAX/max(width,height))
+    return tuple(max(16,min(PREVIEW_MAX,int(round(side*scale)))) for side in (width,height))
+
+EDITOR_DRAWINGS=("HUD","GRID","BASEGRID","WORLDAXIS","HORIZON","GUIDELINES","LIGHT","CAMERA","NULL","HANDLES","OBJECTHANDLES","MULTIAXIS","DEFORMER","FIELD","JOINT","SDSCAGE")
+def hide_editor_drawings(rd):
+    """Leave labels, grid, light and camera outlines out of a viewport capture. Splines and geometry stay."""
+    kind=c4d.RDATA_RENDERENGINE_PREVIEWHARDWARE
+    post=next((x for x in siblings(rd.GetFirstVideoPost()) if x.GetType()==kind),None)
+    if post is None:post=c4d.documents.BaseVideoPost(kind);rd.InsertVideoPost(post)
+    for name in EDITOR_DRAWINGS:
+        flag=getattr(c4d,"VP_PREVIEWHARDWARE_DISPLAYFILTER_"+name,None)
+        if flag is not None:post[flag]=False
+
 def begin_render(doc,p,mode):
     b=render_queue()
     if b.IsRendering() or any(v for v in render_running_flags().values()):
@@ -1830,10 +1876,11 @@ def begin_render(doc,p,mode):
     if preview:
         engine="PREVIEWHARDWARE" if mode=="capture_viewport" else {"scene":None,"standard":"STANDARD","redshift":"REDSHIFT"}[p.get("engine","scene")]
         if engine:rd[c4d.RDATA_RENDERENGINE]=getattr(c4d,"RDATA_RENDERENGINE_"+engine)
+        if mode=="capture_viewport":hide_editor_drawings(rd)
         w,h=editor_size or (max(1,rd[c4d.RDATA_XRES]),max(1,rd[c4d.RDATA_YRES]))
         if "width" not in p and "height" not in p:scale=min(1.0,768/max(w,h));w,h=w*scale,h*scale   # keep the scene's framing
         else:w,h=p.get("width",p.get("height",0)*w/h),p.get("height",p.get("width",0)*h/w)
-        rd[c4d.RDATA_XRES]=max(16,min(int(round(w)),1024));rd[c4d.RDATA_YRES]=max(16,min(int(round(h)),1024))
+        rd[c4d.RDATA_XRES],rd[c4d.RDATA_YRES]=preview_size(w,h)
     else:
         if "width" in p:rd[c4d.RDATA_XRES]=p["width"]
         if "height" in p:rd[c4d.RDATA_YRES]=p["height"]
@@ -2477,7 +2524,7 @@ def dispatch(name,p):
     if name=="close_document":
         d=resolve(p["id"],True)
         if d.GetChanged():raise ValueError("Unsaved changes; save or close manually")
-        c4d.documents.KillDocument(d);HANDLE_MAP.pop(p["id"],None);LAST_UNDO=None;c4d.EventAdd();return {"closed":True}
+        c4d.documents.KillDocument(d);HANDLE_MAP.pop(p["id"],None);HANDLE_DOC.pop(p["id"],None);LAST_UNDO=None;c4d.EventAdd();return {"closed":True}
     if name=="reset_scene":
         return dispatch("new_document",{"name":p.get("name","New Scene")})
     if name=="open_document":
@@ -2970,7 +3017,7 @@ def dispatch(name,p):
         if p.get("confirm") is not True:raise ValueError("Confirm the removal explicitly")
         if not isinstance(obj,(c4d.BaseObject,c4d.BaseTag,c4d.BaseMaterial,c4d.documents.LayerObject)):raise ValueError("Unsupported entity type")
         def remove():
-            doc.AddUndo(c4d.UNDOTYPE_DELETEOBJ,obj);obj.Remove();HANDLE_MAP.pop(p["id"],None);return {"removed":True}
+            doc.AddUndo(c4d.UNDOTYPE_DELETEOBJ,obj);obj.Remove();HANDLE_MAP.pop(p["id"],None);HANDLE_DOC.pop(p["id"],None);return {"removed":True}
         return change(doc,None,remove)
     if name=="set_transform":return change(doc,obj,lambda:(set_xform(obj_only(p["id"]),p),xform(obj,p.get("space","local")))[1])
     if name=="set_parameters":
@@ -3090,7 +3137,7 @@ def start():
     STARTED=time.monotonic()
     PYTHON_ENABLED=False;PERSISTENT_PYTHON=False;PYTHON_UNTIL=0.0;PYTHON_NAMESPACE.clear()
     with PYTHON_LOCK:PYTHON_JOBS.clear()
-    TOKEN=secrets.token_urlsafe(32);WRITE=True;INSTANCE=uuid.uuid4().hex;HANDLE_MAP.clear();HANDLE_INDEX.clear();LAST_UNDO=None
+    TOKEN=secrets.token_urlsafe(32);WRITE=True;INSTANCE=uuid.uuid4().hex;HANDLE_MAP.clear();HANDLE_INDEX.clear();HANDLE_DOC.clear();LAST_UNDO=None
     with LEDGER_LOCK:LEDGER.clear()
     with CLIENTS_LOCK:CLIENTS.clear()
     try:
@@ -3774,7 +3821,7 @@ class SelfTest(c4d.plugins.CommandData):
             import traceback
             results.append({"tool":"self-test aborted","ok":False,"error":f"{type(ex).__name__}: {ex}","trace":traceback.format_exc()[-800:]})
         finally:
-            WRITE=False;LAST_UNDO=None;HANDLE_MAP.clear();HANDLE_INDEX.clear()
+            WRITE=False;LAST_UNDO=None;HANDLE_MAP.clear();HANDLE_INDEX.clear();HANDLE_DOC.clear()
             PYTHON_ENABLED=False;PYTHON_UNTIL=0;PYTHON_NAMESPACE.clear()
             ensure_state_dir()
             report=STATE_DIR/"self-test.json"

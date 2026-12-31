@@ -1,0 +1,106 @@
+"""Bugs found while modeling with 0.8.0 in Cinema 4D 2027."""
+import unittest
+from fake_c4d import load,Node
+
+def without(c4d,*names):
+    """The fake module invents unknown constants; the real one does not have these."""
+    invent=type(c4d).__getattr__
+    def lookup(self,name):
+        if name in names:raise AttributeError(f"module 'c4d' has no attribute '{name}'")
+        return invent(self,name)
+    c4d.__class__=type("Module2027",(type(c4d),),{"__getattr__":lookup})
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.p,self.c4d=load();self.p.WRITE=True
+        without(self.c4d,"CHECKISRUNNING_INTERNALRENDERING","CHECKISRUNNING_PAINTER")
+
+class Busy(Case):
+    def running(self,*names):
+        flags={getattr(self.c4d,"CHECKISRUNNING_"+n) for n in names};self.c4d.CheckIsRunning=lambda f:f in flags
+    def test_sampling_works_without_the_old_constant(self):
+        class Clone:
+            def GetFps(self):return 30
+            def SetTime(self,_):pass
+            def ExecutePasses(self,*_):return True
+        doc=type("Doc",(),{"GetClone":lambda _:Clone()})()
+        self.c4d.BaseTime=lambda *a:a
+        self.p.object_path=lambda _:[0];self.p.lookup_object_path=lambda *_:object();self.p.xform=lambda *_:{"position":[1,2,3]}
+        self.assertEqual([s["frame"] for s in self.p.sample_transforms(doc,object(),[0,5],"local")["samples"]],[0,5])
+    def test_edits_run_when_nothing_renders(self):
+        self.p.check_write()
+    def test_picture_viewer_render_is_named(self):
+        self.running("EXTERNALRENDERING")
+        for call in (self.p.check_write,lambda:self.p.sample_transforms(None,None,[1],"local")):
+            with self.assertRaisesRegex(RuntimeError,"busy.*Picture Viewer"):call()
+    def test_viewport_render_is_noticed_and_named(self):
+        self.running("EDITORRENDERING")
+        with self.assertRaisesRegex(RuntimeError,"busy.*viewport.*no edit was made"):self.p.check_write()
+
+class Handles(Case):
+    """Undo replaces an entity with a twin that has the same internal ID."""
+    def setUp(self):
+        super().setUp();self.doc=self.c4d.document
+    def add(self,name,doc=None):
+        node=Node(name);node.doc=doc or self.doc;node.doc.objects.append(node);return node
+    def swap(self,old):
+        twin=Node(old.name);twin.doc=old.doc
+        old.doc.objects[old.doc.objects.index(old)]=twin;old.doc=None;return twin
+    def test_id_follows_the_entity_through_an_undo(self):
+        cube=self.add("cube");self.add("other");key=self.p.handle(cube);twin=self.swap(cube)
+        self.assertIs(self.p.resolve(key),twin);self.assertEqual(self.p.handle(twin),key)
+    def test_id_of_a_material_follows_too(self):
+        steel=Node("steel");steel.doc=self.doc;key=self.p.handle(steel)
+        twin=Node("steel");twin.doc=self.doc;steel.doc=None;self.doc.GetMaterials=lambda:[twin]
+        self.assertIs(self.p.resolve(key),twin)
+    def test_id_of_a_tag_follows_too(self):
+        cube=self.add("cube");tag=Node("tag");tag.doc=self.doc;key=self.p.handle(tag)
+        twin=Node("tag");twin.doc=self.doc;tag.doc=None;cube.GetTags=lambda:[twin]
+        self.assertIs(self.p.resolve(key),twin)
+    def test_removed_entity_stays_invalid(self):
+        cube=self.add("cube");key=self.p.handle(cube);self.doc.objects.remove(cube);cube.doc=None
+        with self.assertRaisesRegex(ValueError,"no longer exists"):self.p.resolve(key)
+    def test_id_never_moves_to_another_document(self):
+        cube=self.add("cube");key=self.p.handle(cube);self.doc.objects.remove(cube);cube.doc=None
+        other=type(self.doc)();self.add("cube",other);self.c4d.document=other
+        with self.assertRaisesRegex(ValueError,"not in the active document"):self.p.resolve(key)
+    def test_entity_of_another_open_document_is_refused(self):
+        cube=self.add("cube");key=self.p.handle(cube);self.c4d.document=type(self.doc)()
+        with self.assertRaisesRegex(ValueError,"not in the active document"):self.p.resolve(key)
+    def test_two_twins_are_not_guessed(self):
+        cube=self.add("cube");key=self.p.handle(cube);self.swap(cube);self.add("cube")
+        with self.assertRaisesRegex(ValueError,"list entities"):self.p.resolve(key)
+    def test_same_name_without_internal_id_is_not_guessed(self):
+        cube=self.add("cube");cube.FindUniqueID=lambda _:None;key=self.p.handle(cube);self.swap(cube).FindUniqueID=lambda _:None
+        with self.assertRaisesRegex(ValueError,"no longer exists"):self.p.resolve(key)
+
+class Preview(Case):
+    def test_large_preview_keeps_its_proportions(self):
+        self.assertEqual(self.p.preview_size(2800,1576),(1024,576))
+        self.assertEqual(self.p.preview_size(1080,1920),(576,1024))
+    def test_small_preview_is_unchanged(self):
+        self.assertEqual(self.p.preview_size(960,540),(960,540))
+    def test_extreme_shape_stays_renderable(self):
+        self.assertEqual(self.p.preview_size(8192,16),(1024,16))
+    def test_viewport_capture_hides_editor_drawings(self):
+        class Post(dict):
+            kind=self.c4d.RDATA_RENDERENGINE_PREVIEWHARDWARE
+            def __init__(self,kind=None):self.made=kind
+            def __bool__(self):return True   # an empty dict would end the search
+            def GetType(self):return self.kind
+            def GetNext(self):return None
+        self.c4d.documents.BaseVideoPost=Post
+        class Settings:
+            post=None
+            def GetFirstVideoPost(self):return self.post
+            def InsertVideoPost(self,post):self.post=post
+        fresh,used=Settings(),Settings();used.post=Post()
+        for rd in (fresh,used):
+            before=rd.post;self.p.hide_editor_drawings(rd)
+            if before is not None:self.assertIs(rd.post,before)
+            for name in ("HUD","GRID","LIGHT","CAMERA","HANDLES"):
+                self.assertIs(rd.post[getattr(self.c4d,"VP_PREVIEWHARDWARE_DISPLAYFILTER_"+name)],False,name)
+            for name in ("SPLINE","POLYGON","GENERATOR"):
+                self.assertNotIn(getattr(self.c4d,"VP_PREVIEWHARDWARE_DISPLAYFILTER_"+name),rd.post,name)
+
+if __name__=="__main__":unittest.main()

@@ -53,7 +53,7 @@ An update first checks out the exact version and runs all offline tests using a 
 To publish a version, set `VERSION` in `server.py` and `moosh_bridge.pyp`, merge into `main` and push a matching tag. MCP clients have no tool to update the bridge.
 
 ## Limits
-- Undoing a modeling command replaces the object, so look up its ID again afterwards.
+- IDs stay valid after an undo or a refused edit. If one is reported as gone or changed, list the entities again.
 - USD files are imported through a temporary scene, because Cinema 4D 2027.1.1 crashes when USD is imported again after an earlier USD import was removed.
 - Octane registration is discovered dynamically; its materials can be inspected and edited through verified typed parameters. Native Octane rendering and mapping have not yet been validated. The live self-test attempts a small Octane still only if a renderer registration is unambiguous.
 - Legacy XPresso-based Redshift materials are recognised, but their wires are not listed.

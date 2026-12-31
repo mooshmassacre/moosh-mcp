@@ -2805,7 +2805,7 @@
   {
     "name": "render_preview_image",
     "title": "Render Preview Image",
-    "description": "Render one frame of a scene snapshot as a small preview with the engine of the scene, or the given one. Shows the image in the result. Without directory it is kept in a private preview folder, where only the latest 20 are retained. Without width/height the scene aspect ratio is kept (longest side 768); the maximum is 1024.",
+    "description": "Render one frame of a scene snapshot as a small preview with the engine of the scene, or the given one. Shows the image in the result. Without directory it is kept in a private preview folder, where only the latest 20 are retained. Without width/height the scene aspect ratio is kept (longest side 768). The longest side is at most 1024; larger sizes are scaled down with the same proportions.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2849,7 +2849,7 @@
   {
     "name": "capture_viewport",
     "title": "Capture Viewport",
-    "description": "Fast hardware-preview render through the render camera; view=editor instead approximates the current active editor camera using a detached snapshot and viewport aspect ratio. Returns editor camera, frame bounds and projection metadata when available. Grid, gizmos and HUD cannot be captured with the public Cinema 4D Python SDK. Shows the image in the result. Without directory it is kept in a private preview folder, where only the latest 20 are retained. Without width/height the render or requested editor aspect ratio is kept (longest side 768); the maximum is 1024.",
+    "description": "Fast hardware-preview render through the render camera; view=editor instead approximates the current active editor camera using a detached snapshot and viewport aspect ratio. Returns editor camera, frame bounds and projection metadata when available. Grid, gizmos and HUD cannot be captured with the public Cinema 4D Python SDK. Shows the image in the result. Without directory it is kept in a private preview folder, where only the latest 20 are retained. Without width/height the render or requested editor aspect ratio is kept (longest side 768). The longest side is at most 1024; larger sizes are scaled down with the same proportions.",
     "inputSchema": {
       "type": "object",
       "properties": {

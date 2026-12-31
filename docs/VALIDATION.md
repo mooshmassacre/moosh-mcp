@@ -14,7 +14,7 @@ Offline and live tests are separate gates. Registration of a renderer alone is n
 ## Feature cases
 - Materials: create a Standard and Redshift node material; update an existing graph without replacing the material; preserve unedited nodes; read values back; undo; render small preview. Test unsupported/absent ports explicitly.
 - XPresso: build a graph driving a test object's transform, inspect connections, update a node and undo; reject unsupported or Python-bearing nodes.
-- Viewport: compare camera and viewport metadata against the visible editor; if exact screenshot capture is unavailable, return a clear approximation label rather than claiming a UI image.
+- Viewport: compare camera and viewport metadata against the visible editor; if exact screenshot capture is unavailable, return a clear approximation label rather than claiming a UI image. Check that a capture larger than 1024 keeps its proportions and shows no labels, grid or light outlines.
 - Rendering: start a small owned render and check progress, output and ETA; monitor a manual queue without modifying it. Ensure unrelated renders are never stopped or removed.
 - Assets: search by type/name/category/keyword, inspect identifiers, insert only trusted assets; publication only to the agreed local database and with explicit local approval.
 - Scene: create tags, shaders, objects; choose and sample transforms; edit topology, spline segments and selection; bind Take to RenderData and camera, switch Take, validate override and undo.
