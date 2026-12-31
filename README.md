@@ -4,7 +4,16 @@
 
 A local Model Context Protocol (MCP) bridge for **Cinema 4D 2027**, connecting Codex, Claude and other MCP clients to the Cinema 4D Python API.
 
-**84 tools** · **MIT licensed** · **Local-first**
+<p align="center">
+  <a href="https://github.com/mooshmassacre/moosh-mcp/tags"><img alt="Latest version" src="https://img.shields.io/github/v/tag/mooshmassacre/moosh-mcp?sort=semver&amp;label=version&amp;style=flat"></a>
+  <a href="https://github.com/mooshmassacre/moosh-mcp/actions/workflows/tests.yml"><img alt="CI tests" src="https://github.com/mooshmassacre/moosh-mcp/actions/workflows/tests.yml/badge.svg?branch=main"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/mooshmassacre/moosh-mcp?style=flat"></a>
+  <a href="#install"><img alt="Cinema 4D 2027" src="https://img.shields.io/badge/Cinema%204D-2027-1574BE?style=flat"></a>
+  <a href="plugin/Moosh%20MCP/tools.json"><img alt="84 MCP tools" src="https://img.shields.io/badge/MCP-84%20tools-166D79?style=flat"></a>
+  <a href="docs/REFERENCE.md"><img alt="Documentation" src="https://img.shields.io/badge/docs-reference-525252?style=flat"></a>
+  <a href="docs/ROADMAP.md"><img alt="Roadmap" src="https://img.shields.io/badge/roadmap-planned-E3A54B?style=flat"></a>
+  <a href="https://github.com/mooshmassacre/moosh-mcp/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/mooshmassacre/moosh-mcp?style=flat&amp;logo=github"></a>
+</p>
 
 ## What it does
 
