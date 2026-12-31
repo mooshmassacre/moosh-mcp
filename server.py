@@ -38,7 +38,7 @@ CAT=json.loads((ROOT/"plugin/Moosh MCP/tools.json").read_text(encoding="utf-8"))
 WRITES={t["name"] for t in CAT if t["write"]}
 STATE=Path.home()/".moosh-c4d-mcp"
 CONFIG=STATE/"connection.json"
-VERSION="0.10.0"
+VERSION="0.11.0"
 PORT=5577
 PREVIEWS=("render_preview_image","capture_viewport")
 # These ask about work of the running session; opening Cinema 4D could not answer them.

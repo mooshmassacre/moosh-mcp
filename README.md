@@ -1,4 +1,4 @@
-# Moosh MCP 0.10.0
+# Moosh MCP 0.11.0
 
 <img src="docs/images/moosh-mcp-banner.png" alt="Moosh MCP — independent local bridge for Cinema 4D" width="100%">
 
@@ -19,7 +19,8 @@ A local Model Context Protocol (MCP) bridge for **Cinema 4D 2027**, connecting C
 
 - Scene inspection, object creation and transforms, modeling and animation.
 - Standard and Redshift materials, node graphs, XPresso and typed Octane parameters.
-- Cameras, takes, render settings, preview images and render jobs.
+- Hex colors that match on screen, with a choice of ACES or neutral view.
+- Cameras, takes, render settings, preview images and render jobs, with fast draft and clay renders.
 - Asset Browser search, insertion and local publishing.
 - Import/export, undoable batch edits and an optional full Python console.
 - Opens Cinema 4D when a tool is called while it is closed.
@@ -106,11 +107,11 @@ Read the [technical reference](docs/REFERENCE.md) for profiles, job progress, ro
 .venv/bin/python tests/smoke.py
 ```
 
-The 0.10.0 release passed all 15 offline suites on macOS, Windows and Linux. Opening a closed Cinema 4D, automatic start, undo, transform sampling and viewport capture were checked live in Cinema 4D 2027 on Apple Silicon. The restart questions, forcing a real frozen Cinema 4D to restart, the full live self-test, Windows and Octane rendering remain pending; see the [validation checklist](docs/VALIDATION.md). Exact viewport pixels and Picture Viewer history are not exposed by the public Python SDK. Register official plugin IDs before redistribution.
+The 0.11.0 release passed all 16 offline suites on macOS, Windows and Linux. Opening a closed Cinema 4D, automatic start, undo, transform sampling and viewport capture were checked live in Cinema 4D 2027 on Apple Silicon with 0.10.0 or earlier; the colors, draft and clay renders of 0.11.0 were checked there without a window. The restart questions, forcing a real frozen Cinema 4D to restart, the full live self-test, Windows and Octane rendering remain pending; see the [validation checklist](docs/VALIDATION.md). Exact viewport pixels and Picture Viewer history are not exposed by the public Python SDK. Register official plugin IDs before redistribution.
 
 ## Roadmap
 
-- **Foundations:** reliable color, draft and clay renders, edits to many objects at once.
+- **Foundations:** edits to many objects at once and modeling helpers. Reliable color, draft and clay renders are done.
 - **Look and motion:** lights placed by the reflection you want, material recipes, seamless loops from a short description.
 - **Production:** render time estimates, repair of broken frames, scene review, variations from a table, visual history.
 - **Bigger ideas:** from a reference picture to a scene, style memory, a bridge to After Effects and Premiere Pro.
