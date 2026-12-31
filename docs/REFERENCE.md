@@ -18,7 +18,7 @@ The panel can install, copy, or remove the Moosh MCP configuration for Codex, Cl
 **Allow Python-bearing scene nodes** is a separate, session-only local approval available only with All tools, Edit scene and Full Python enabled. These Python tags/generators can persist in the saved C4D file and execute when the scene is evaluated or reopened. Disabling access does not delete code already saved. OSL/COFFEE and script-capable graph nodes remain excluded from typed graph operations.
 
 ## Main tools
-There are 83 tools; `plugin/Moosh MCP/tools.json` lists them all.
+There are 84 tools; `plugin/Moosh MCP/tools.json` lists them all.
 
 - **See the result:** `render_preview_image` and `capture_viewport` return an image. `capture_viewport(view="editor")` uses a detached snapshot of the active editor camera and provides viewport metadata, but cannot capture raw UI overlays. `get_render_image` returns a frame of a bridge-owned job.
 - **Create:** `create_entity` covers primitives, splines, text, generators, deformers, MoGraph, volumes, lights and cameras; use type IDs or symbols for installed object, material, tag, shader or video-post plugins. Read and write local/global transforms and sample keyed transforms; select objects, tags and materials and reorder hierarchy.
@@ -39,6 +39,9 @@ Every call has a request ID and never runs twice under the same one. After a tim
 Inside scripts call `progress(0.5, "message")` in long loops. It reports progress and is where `cancel_python_job` or Esc can stop the script. A script that never calls it cannot be interrupted.
 
 Renders use a snapshot of the scene and never touch queue entries they did not create. If the scene uses relative texture paths, the snapshot is stored beside the scene as `.moosh-mcp-*.c4d` and deleted when the render ends.
+
+## If Cinema 4D stops responding
+`force_restart_cinema4d` runs in the MCP adapter, so it works while Cinema 4D and the plugin are frozen. It waits about 45 seconds and refuses if Cinema 4D answers in that time. Then a system dialog outside Cinema 4D asks you to keep waiting or force the restart. **Unsaved changes are lost**; without an answer, nothing is closed. Afterwards it opens Cinema 4D again and waits for the bridge. If the bridge was stopped, the tool cannot tell whether Cinema 4D is frozen and closes nothing. It works on macOS and Windows; Windows has not been tried live.
 
 ## Updates
 The panel shows when a newer version tag (`v1.2.3`) exists in the git remote this clone came from, and lists what changed. It looks when the panel first opens and then once a day; clear **Check daily** to look only on demand. Nothing is installed without your click and confirmation.

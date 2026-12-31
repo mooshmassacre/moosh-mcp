@@ -13,6 +13,26 @@
     "group": "system"
   },
   {
+    "name": "force_restart_cinema4d",
+    "title": "Force Restart Cinema4D",
+    "description": "Restart Cinema 4D when it is frozen. Use it only after calls keep failing because Cinema 4D does not answer. It first waits about 45 s for any sign of life and refuses if Cinema 4D responds. Then the person decides in a system dialog, because unsaved changes are lost; without an answer nothing is closed. Afterwards it opens Cinema 4D again and waits for the bridge.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128,
+          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "write": true,
+    "group": "system"
+  },
+  {
     "name": "list_documents",
     "title": "List Documents",
     "description": "List documents currently open, with handles and active status.",

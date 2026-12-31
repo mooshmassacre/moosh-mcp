@@ -31,6 +31,7 @@ if __name__=="__main__":activate_runtime()
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp import types
+import restart
 
 ROOT=Path(__file__).parent
 CAT=json.loads((ROOT/"plugin/Moosh MCP/tools.json").read_text(encoding="utf-8"))
@@ -71,7 +72,7 @@ def post(name,args,rid=None,timeout=12):
     if answer.get("ok") is True:return answer.get("result")
     message=answer.get("error") or f"HTTP {status}"
     if status==202:raise Pending(message)
-    if status==504:raise Busy(message)
+    if status==504:raise Busy(message+" If it stays like this, offer the person force_restart_cinema4d.")
     if status==401:raise RuntimeError("The bridge rejected this session's token. Restart Moosh MCP in Cinema 4D.")
     raise RuntimeError(message)
 
@@ -158,6 +159,13 @@ def visible_catalog():
         except (OSError,ValueError,AttributeError):pass
     return CAT
 
+def restart_request(report):
+    """Handled here: a frozen Cinema 4D cannot restart itself."""
+    if "force_restart_cinema4d" not in {t["name"] for t in visible_catalog()}:raise PermissionError("force_restart_cinema4d is disabled by the current profile")
+    try:pid=json.loads(CONFIG.read_text(encoding="utf-8")).get("pid")
+    except (OSError,ValueError,AttributeError):pid=None
+    return restart.force_restart(post,(Busy,Pending),pid,report)
+
 @server.list_tools()
 async def list_tools():
     remember_client()
@@ -168,7 +176,8 @@ async def call_tool(name,arguments):
     remember_client()
     args=dict(arguments or {});report=reporter();images=[]
     rid=args.pop("request_id",None) if name in WRITES else None
-    if name=="get_render_image":
+    if name=="force_restart_cinema4d":result=await asyncio.to_thread(restart_request,report)
+    elif name=="get_render_image":
         result,image=await asyncio.to_thread(load_image,args);images=[image]
     else:result=await asyncio.to_thread(invoke,name,args,rid,600,report)
     if name=="exec_python":

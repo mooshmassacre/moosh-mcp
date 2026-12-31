@@ -4,7 +4,7 @@
 
 A local Model Context Protocol (MCP) bridge for **Cinema 4D 2027**, connecting Codex, Claude and other MCP clients to the Cinema 4D Python API.
 
-**83 tools** · **MIT licensed** · **Local-first**
+**84 tools** · **MIT licensed** · **Local-first**
 
 ## What it does
 
@@ -13,6 +13,7 @@ A local Model Context Protocol (MCP) bridge for **Cinema 4D 2027**, connecting C
 - Cameras, takes, render settings, preview images and render jobs.
 - Asset Browser search, insertion and local publishing.
 - Import/export, undoable batch edits and an optional full Python console.
+- Forced restart when Cinema 4D stops responding, only after you confirm it.
 - Native panel with connection status, access controls, profiles, jobs and copyable activity logs.
 
 Browse the [tool catalog](plugin/Moosh%20MCP/tools.json) or [technical reference](docs/REFERENCE.md).
@@ -23,7 +24,7 @@ Moosh MCP runs independently of the built-in Maxon adapter. It began as a practi
 
 | Workflow | Moosh MCP |
 | --- | --- |
-| Extended tool surface | 83 tools, including 15 additional tool names beyond the 68-name native inventory reviewed for this release |
+| Extended tool surface | 84 tools, including 16 additional tool names beyond the 68-name native inventory reviewed for this release |
 | Production visibility | Live jobs, request IDs, progress, cancellation, render observation and copyable, color-coded logs |
 | Scene workflow | Scene summaries, texture checks, material inspection, easing-based animation and undoable batches |
 | Pipeline controls | Renderer discovery, export, XPresso operator discovery and safe local asset publishing |

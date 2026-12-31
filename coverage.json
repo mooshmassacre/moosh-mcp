@@ -71,6 +71,7 @@
   },
   "implemented": {
     "ping": "system",
+    "force_restart_cinema4d": "bridge",
     "list_documents": "document",
     "get_document_settings": "document",
     "list_entities": "entities",

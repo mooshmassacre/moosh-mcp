@@ -20,7 +20,7 @@ LOOP={'type':'string','enum':['off','constant','continue','repeat','offset_repea
 EXTRA_GROUPS={
  'get_scene_summary':'entities','list_textures':'assets','inspect_material':'node_graphs',
  'assign_material':'node_graphs','apply_edits':'system','animate_parameter':'animation',
- 'get_render_image':'rendering','get_request_status':'system','list_jobs':'system',
+ 'force_restart_cinema4d':'system','get_render_image':'rendering','get_request_status':'system','list_jobs':'system',
  'cancel_python_job':'python','get_python_status':'python','export_scene':'document',
  'exec_python':'python','call_command':'system',
  'get_renderer_capabilities':'rendering','publish_asset':'assets','list_xpresso_operators':'node_graphs',
@@ -30,6 +30,7 @@ def tool(name,desc,props={},required=(),write=False):
  if write:props={**props,'request_id':RETRY}
  tools.append({'name':name,'title':name.replace('_',' ').title(),'description':desc,'inputSchema':{'type':'object','properties':props,'required':list(required),'additionalProperties':False},'write':write,'group':EXTRA_GROUPS.get(name,ref.get(name,'bridge'))})
 tool('ping','Check the live bridge and Cinema 4D version, session, and write permission.')
+tool('force_restart_cinema4d','Restart Cinema 4D when it is frozen. Use it only after calls keep failing because Cinema 4D does not answer. It first waits about 45 s for any sign of life and refuses if Cinema 4D responds. Then the person decides in a system dialog, because unsaved changes are lost; without an answer nothing is closed. Afterwards it opens Cinema 4D again and waits for the bridge.',{},[],True)
 tool('list_documents','List documents currently open, with handles and active status.')
 tool('get_document_settings','Read the active document timeline, fps and render dimensions.')
 tool('list_entities','List scene hierarchy, tags, materials, layers, render settings, takes, shaders or video posts. For large scenes use get_scene_summary then filter/page. Handles are valid for this bridge session.',{'limit':R(1,10000),'offset':OFFSET,'kind':{'type':'string','enum':['all','objects','tags','materials','layers','render_data','takes','shaders','video_posts']},'query':S,'type_id':I,'root':S,'max_depth':OFFSET})

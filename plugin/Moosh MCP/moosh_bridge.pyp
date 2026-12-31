@@ -313,7 +313,7 @@ def connection_file():
     temp=STATE_DIR/(f"connection.{uuid.uuid4().hex}.tmp")
     fd=os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
     with os.fdopen(fd,"w",encoding="utf-8") as f:
-        json.dump({"host":"127.0.0.1","port":PORT,"token":TOKEN,"session":INSTANCE,"profile":PROFILE,"tools":sorted(permitted_tools())},f)
+        json.dump({"host":"127.0.0.1","port":PORT,"token":TOKEN,"session":INSTANCE,"pid":os.getpid(),"profile":PROFILE,"tools":sorted(permitted_tools())},f)
     os.replace(temp,STATE_FILE)
 
 def json_value(v):
@@ -2494,6 +2494,7 @@ def xpresso_write_port(doc,tag,p):
 def dispatch(name,p):
     global LAST_UNDO
     if name not in TOOLS:raise ValueError("Unknown tool")
+    if name=="force_restart_cinema4d":raise RuntimeError("Only the MCP adapter can do this; call it as a separate tool")
     if name=="exec_python":return enqueue_python(p["code"])
     if name=="get_python_status":return python_status(p["job_id"])
     if TOOLS[name]["write"]:
