@@ -1,6 +1,6 @@
 # Moosh MCP 0.8.0
 
-<img src="artwork/moosh-mcp-preview.png" alt="Moosh MCP icon" width="96">
+<img src="docs/images/moosh-mcp-banner.png" alt="Moosh MCP — independent local bridge for Cinema 4D" width="100%">
 
 A local Model Context Protocol (MCP) bridge for **Cinema 4D 2027**, connecting Codex, Claude and other MCP clients to the Cinema 4D Python API.
 
@@ -16,6 +16,28 @@ A local Model Context Protocol (MCP) bridge for **Cinema 4D 2027**, connecting C
 - Native panel with connection status, access controls, profiles, jobs and copyable activity logs.
 
 Browse the [tool catalog](plugin/Moosh%20MCP/tools.json) or [technical reference](docs/REFERENCE.md).
+
+## Why Moosh MCP?
+
+Moosh MCP runs independently of the built-in Maxon adapter. It began as a practical alternative when that adapter did not initialize on a tested Cinema 4D 2027 installation, and adds workflow features around the original tool surface.
+
+| Workflow | Moosh MCP |
+| --- | --- |
+| Extended tool surface | 83 tools, including 15 additional tool names beyond the 68-name native inventory reviewed for this release |
+| Production visibility | Live jobs, request IDs, progress, cancellation, render observation and copyable, color-coded logs |
+| Scene workflow | Scene summaries, texture checks, material inspection, easing-based animation and undoable batches |
+| Pipeline controls | Renderer discovery, export, XPresso operator discovery and safe local asset publishing |
+| Local management | Native panel, access profiles, session-scoped permissions, client setup and verified updates |
+
+The comparison is based on the [reviewed original inventory](reference_inventory.json) and [implementation coverage](coverage.json), not a claim that these capabilities are absent from every Maxon version or that equivalent workflows cannot be scripted. Moosh MCP uses the public Cinema 4D SDK; it does not modify Maxon's adapter.
+
+## Inside Cinema 4D
+
+<p align="center">
+  <img src="docs/images/moosh-mcp-panel.png" alt="Moosh MCP panel showing client connection, render jobs, color-coded activity, and update controls" width="560">
+</p>
+
+<sub>Actual Cinema 4D panel. Local process and filesystem details redacted.</sub>
 
 ## Install
 
@@ -72,6 +94,15 @@ Read the [technical reference](docs/REFERENCE.md) for profiles, job progress, ro
 ```
 
 The 0.8.0 release passed all 10 offline suites on macOS, Windows and Linux. Read-only checks passed with Cinema 4D 2027.1.1 on Apple Silicon. Full live validation, Windows and Octane rendering remain pending; see the [validation checklist](docs/VALIDATION.md). Exact viewport pixels and Picture Viewer history are not exposed by the public Python SDK. Register official plugin IDs before redistribution.
+
+## Roadmap
+
+- **Next:** complete native self-tests on macOS and Windows; validate Octane and Redshift production workflows.
+- **Installation:** finalize the native macOS installer, then Windows packaging and standalone updates.
+- **Production:** expand renderer-specific material graphs, asset workflows, render diagnostics and recovery.
+- **SDK research:** investigate native integration for exact viewport capture and Picture Viewer history.
+
+See the [roadmap](docs/ROADMAP.md) for validation gates and planned work. Priorities may change with SDK support and testing.
 
 ## License
 
