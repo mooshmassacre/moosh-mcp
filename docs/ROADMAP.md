@@ -12,6 +12,8 @@ Small tools that most of the ideas below need.
 - [x] **Draft and clay renders:** one quality setting for Redshift (samples, denoise, global illumination), and a gray mode that shows only the form.
 - [x] **Edit many at once:** change several materials, lights or parameters by name in one undo step.
 - [x] **Fur and studio:** plush fur with excluded areas, a balanced studio, smoothing, selection by shape and aiming.
+- [x] **Test bench:** what makes a scene or a Scene Nodes graph slow, and edits tried on a copy, compared with pictures and numbers.
+- [x] **Plugin cycle:** notice outdated plugins, restart with the projects reopened, run a plugin's commands after permission.
 - [ ] **Building helpers:** a plate with holes, a tube along a path, a lathe profile, SVG import with holes, text on a curved surface, child order and local position on creation, and name suggestions for unknown parameters.
 
 ## 2. Look and light
@@ -45,6 +47,9 @@ Small tools that most of the ideas below need.
 - [ ] Ship the macOS installer after end-to-end testing, including standard and custom plugin paths. Add a signed/notarized distribution build when signing infrastructure is available.
 - [ ] Build and test Windows packaging; investigate Intel macOS support where necessary.
 - [ ] Investigate a signed standalone update channel that does not require a Git checkout.
+- [ ] Answer a real question of Cinema 4D with `answer_dialog` on Windows (works on macOS with the question before quitting).
+- [ ] Try the recovery of a frozen render with Octane on Windows (works live on macOS).
+- [ ] Try the takeover of the native Maxon MCP live, with the AI features on (offline tests pass).
 - [ ] Force a really frozen Cinema 4D to restart on macOS and Windows; try opening a closed one on Windows (macOS works).
 - [ ] Expand renderer-aware material editing and graph inspection using verified SDK IDs.
 - [ ] Improve material/asset preview creation, dependency checks, duplicate detection and local catalog publishing.

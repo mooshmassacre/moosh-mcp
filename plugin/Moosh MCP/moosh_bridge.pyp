@@ -25,7 +25,7 @@ PROFILE_NAMES=tuple(PROFILES)
 ALWAYS_TOOLS={"ping","get_request_status","list_jobs"}
 PYTHON_TOOLS={"exec_python","get_python_status","cancel_python_job"}
 # Restrict higher-risk operations explicitly: a toolset never grants Python or write access.
-PROFILE_EXCLUDE={"call_command","open_document","close_document","reset_scene","new_document","set_active_document","save_document","merge_scene_file","export_scene","remove_queued_render","publish_asset"}
+PROFILE_EXCLUDE={"call_command","open_document","close_document","reset_scene","new_document","set_active_document","save_document","merge_scene_file","export_scene","remove_queued_render","publish_asset","run_plugin_command"}
 def permitted_tools(profile=None):
     profile=PROFILE if profile is None else profile
     if profile not in PROFILES:raise ValueError("Unknown tool profile")
@@ -40,7 +40,7 @@ def permitted_tools(profile=None):
 def require_profile(name,args):
     if name not in permitted_tools():raise PermissionError(f"Tool {name} is disabled by the {PROFILE} profile. Change profiles locally in Cinema 4D.")
     # In addition to checking each dispatched call, deny a batch before any scene edits.
-    if name in ("apply_edits","run_batch"):
+    if name in ("apply_edits","run_batch","test_on_copy"):
         for call in args.get("calls",[]):
             if not isinstance(call,dict) or call.get("name") not in permitted_tools():
                 raise PermissionError("A batch contains a tool disabled by the active profile")
@@ -122,6 +122,7 @@ def submit(name,args,rid):
     """Register a call before queueing it. Returns the entry for this request ID,
     which is the original one when the ID was already used for the same call."""
     if not isinstance(rid,str) or not 8<=len(rid)<=128:raise ValueError("request_id must be 8-128 characters")
+    if RESTART_AT is not None:raise RuntimeError("Cinema 4D is restarting; this call was not executed")
     key=request_digest(name,args)
     with LEDGER_LOCK:
         old=LEDGER.get(rid)
@@ -315,6 +316,9 @@ def connection_file():
     with os.fdopen(fd,"w",encoding="utf-8") as f:
         json.dump({"host":"127.0.0.1","port":PORT,"token":TOKEN,"session":INSTANCE,"pid":os.getpid(),"profile":PROFILE,"tools":sorted(permitted_tools())},f)
     os.replace(temp,STATE_FILE)
+def keep_connection():
+    """Without this file no client can reach a running bridge, so it is written again if something deleted it."""
+    if HTTP and not STATE_FILE.exists():connection_file()
 
 def json_value(v):
     if isinstance(v,c4d.Vector): return [json_value(v.x),json_value(v.y),json_value(v.z)]
@@ -464,9 +468,10 @@ def obj_only(key):
 
 def layers(doc):
     return list(hierarchy(doc.GetLayerObjectRoot().GetDown()))
+ID_LEVELS=32   # Scene Nodes controls spell their names in the ID: 4 to 13 levels, and one more for a component
 def descid(value):
     if isinstance(value,int):value=[value]
-    if not isinstance(value,list) or not value or len(value)>3 or not all(isinstance(x,int) for x in value):raise ValueError("Invalid DescID")
+    if not isinstance(value,list) or not value or len(value)>ID_LEVELS or not all(isinstance(x,int) for x in value):raise ValueError("Invalid DescID")
     return c4d.DescID(*(c4d.DescLevel(x) for x in value))
 def desc_parts(d):return [d[i].id for i in range(d.GetDepth())]
 def world_matrix_values(m):
@@ -730,6 +735,251 @@ def apply_edits(calls):
     LAST_UNDO=mark
     return {"applied":len(results),"undo_steps":1,"results":results}
 
+# ---- Measuring and trying edits on a copy, in a Cinema 4D without a window ----
+# The open Cinema 4D only writes a snapshot. The adapter starts c4dpy, which loads this file and calls run_copy().
+ON_COPY=("measure_scene","test_on_copy")
+COPY_FRAMES=100
+OBJECT_SECONDS=60    # for switching objects off one after the other
+COPY_WORKER='''import importlib.machinery,importlib.util,json,os,sys
+from pathlib import Path
+here=Path(__file__).resolve().parent;sys.dont_write_bytecode=True
+try:
+    loader=importlib.machinery.SourceFileLoader("moosh_bridge",json.loads((here/"job.json").read_text(encoding="utf-8"))["bridge"])
+    bridge=importlib.util.module_from_spec(importlib.util.spec_from_loader("moosh_bridge",loader));loader.exec_module(bridge)
+    answer={"ok":True,**bridge.run_copy(here)}
+except BaseException as e:answer={"ok":False,"error":f"{type(e).__name__}: {e}"}
+(here/"result.tmp").write_text(json.dumps(answer),encoding="utf-8");os.replace(here/"result.tmp",here/"result.json")
+os._exit(0)   # a normal exit of c4dpy can hang
+'''
+def bench_python():
+    path=Path(c4d.storage.GeGetStartupPath())/("c4dpy.exe" if os.name=="nt" else "c4dpy.app/Contents/MacOS/c4dpy")
+    if not path.is_file():raise RuntimeError("c4dpy was not found beside Cinema 4D; it is needed to work on a copy")
+    return path
+def copy_range(doc,p):
+    now=doc.GetTime().GetFrame(doc.GetFps());start=p.get("start",now);end=p.get("end",start+9)
+    if not 0<end-start<COPY_FRAMES:raise ValueError(f"The frame range needs 2 to {COPY_FRAMES} frames")
+    return start,end
+def strings_in(value):
+    if isinstance(value,str):yield value
+    elif isinstance(value,(list,tuple,dict)):
+        for v in value.values() if isinstance(value,dict) else value:yield from strings_in(v)
+def prepare_copy(doc,name,p):
+    """Check the request, then write a private snapshot for the adapter."""
+    copy_range(doc,p)
+    if name=="test_on_copy":
+        if not p.get("calls") and "against" not in p:raise ValueError("Give calls or against")
+        bad=sorted({c["name"] for c in p.get("calls",[]) if c["name"] not in BATCH_EDITS})
+        if bad:raise ValueError("Not allowed in an edit batch: "+", ".join(bad))
+        for i,c in enumerate(p.get("calls",[])):
+            if c.get("for_each") or any(REFERENCE.search(x) for x in strings_in(c["arguments"])):continue   # only known in the copy
+            try:validate(TOOLS[c["name"]]["inputSchema"],c["arguments"])
+            except ValueError as e:raise ValueError(f"Edit {i} ({c['name']}): {e}") from None
+        if "against" in p:
+            if p.get("trusted") is not True:raise ValueError("against needs trusted=true: only scenes the person approved")
+            scene_path(p["against"],True)
+    if "graph" in p:obj_only(p["graph"])
+    used={x for x in strings_in(p) if x in HANDLE_MAP}
+    for key in used:resolve(key)
+    python=bench_python();ensure_state_dir();root=STATE_DIR/"bench";root.mkdir(mode=0o700,exist_ok=True)
+    if root.is_symlink():raise RuntimeError("The folder for copies must not be a link")
+    for old in root.glob("job-*"):   # left behind when an adapter was ended
+        if old.is_dir() and not old.is_symlink() and time.time()-old.stat().st_mtime>24*3600:shutil.rmtree(old,ignore_errors=True)
+    folder=root/("job-"+uuid.uuid4().hex[:12]);folder.mkdir(mode=0o700)
+    try:
+        # Unique IDs change when a scene is saved as a copy, so entities are found again by their place.
+        places={};objects=0;filled=[]
+        for i,e in enumerate(scene_entities(doc)):
+            if isinstance(e,c4d.BaseObject) and objects<2000:
+                objects+=1;places[handle(e)]=[i,e.GetType(),e.GetName()]
+                if any(shown_size(e)):filled.append(handle(e))
+            for key in HANDLE_INDEX.get(unique_key(e),[]):
+                if key in used and HANDLE_MAP.get(key)==e:places[key]=[i,e.GetType(),e.GetName()]
+        save_copy(doc,folder/"scene.c4d")
+        (folder/"job.json").write_text(json.dumps({"tool":name,"args":p,"handles":places,"filled":filled,"frame":doc.GetTime().GetFrame(doc.GetFps()),"project":doc.GetDocumentPath(),"bridge":str(Path(__file__).resolve())}),encoding="utf-8")
+        (folder/"worker.py").write_text(COPY_WORKER,encoding="utf-8")
+    except Exception:shutil.rmtree(folder,ignore_errors=True);raise
+    own=Path(__file__).resolve().parent.parent
+    return {"folder":str(folder),"python":str(python),"modules":str(own) if own in plugin_roots() else ""}
+def adopt_handles(doc,places):
+    """Give entities of the copy the IDs the client knows from the open project."""
+    found=list(scene_entities(doc))
+    for key,(i,kind,name) in places.items():
+        if i>=len(found) or found[i].GetType()!=kind or found[i].GetName()!=name:raise RuntimeError("The copy does not match the open project; try again")
+        HANDLE_MAP[key]=found[i];HANDLE_DOC[key]=doc;HANDLE_INDEX.setdefault(unique_key(found[i]),[]).insert(0,key)
+def open_copy(path,project,frame):
+    doc=c4d.documents.LoadDocument(str(path),c4d.SCENEFILTER_OBJECTS|c4d.SCENEFILTER_MATERIALS,None)
+    if doc is None:raise RuntimeError("Could not read the scene")
+    if project:doc.SetDocumentPath(project)   # relative textures
+    c4d.documents.InsertBaseDocument(doc);c4d.documents.SetActiveDocument(doc);doc.SetTime(c4d.BaseTime(frame,doc.GetFps()))
+    return doc
+def settle_copy(doc,frame,filled):
+    """Build the copy once and make sure that it shows what the open project shows. Seen once in many runs: generators
+    stayed empty, and every time measured after that would have been wrong."""
+    evaluate(doc,frame);empty=[o for o in map(HANDLE_MAP.get,filled) if not any(shown_size(o))]
+    if empty:
+        print("[Moosh MCP] built again:",[o.GetName() for o in empty])
+        for o in empty:o.SetDirty(c4d.DIRTYFLAGS_DATA)
+        evaluate(doc,frame);empty=[o for o in empty if not any(shown_size(o))]
+    if empty:raise RuntimeError("The copy does not show the same geometry as the open project; try again. Empty: "+", ".join(o.GetName() for o in empty[:8]))
+def run_copy(folder):
+    """Runs in c4dpy only: nothing here touches the open project."""
+    global WRITE,STATE_DIR
+    import maxon
+    maxon.AssetDataBasesInterface.WaitForDatabaseLoading()   # Scene Nodes come from it
+    job=json.loads((folder/"job.json").read_text(encoding="utf-8"));p=job["args"];WRITE=True;STATE_DIR=folder
+    doc=open_copy(folder/"scene.c4d",job["project"],job["frame"]);adopt_handles(doc,job["handles"]);settle_copy(doc,job["frame"],job["filled"]);start,end=copy_range(doc,p)
+    if job["tool"]=="measure_scene":return {"result":measure_graph(doc,obj_only(p["graph"]),start,end) if "graph" in p else measure_scene(doc,start,end,p.get("limit",20))}
+    look=p.get("look","shape");frame=job["frame"]
+    def state(d,name):
+        found={**quick_measure(d,start,end)}
+        if look!="none":copy_picture(d,frame,look,p,folder,name)
+        return found
+    before=state(doc,"before")
+    if "against" in p:
+        path=Path(p["against"]);doc=open_copy(path,str(path.parent),frame);start,end=copy_range(doc,{"start":start,"end":end})
+        if p.get("calls"):HANDLE_MAP.clear();HANDLE_INDEX.clear();HANDLE_DOC.clear()
+    done=apply_edits(p["calls"])["applied"] if p.get("calls") else 0
+    after=state(doc,"after");out={"frames":[start,end],"before":before,"after":after,"edits_applied":done}
+    if look=="none":return {"result":out}
+    pictures=[]
+    for name in ("before","after"):
+        b=c4d.bitmaps.BaseBitmap()
+        if b.InitWith(str(folder/(name+".png")))[0]!=c4d.IMAGERESULT_OK:raise RuntimeError("Could not read the picture")
+        pictures.append(b)
+    out["picture"]={"frame":frame,"size":[pictures[0].GetBw(),pictures[0].GetBh()],**picture_difference(*pictures)}
+    return {"result":out,"images":["before.png","after.png"]}
+def evaluate(doc,frame,*passes):
+    """Milliseconds to bring the scene to a frame."""
+    doc.SetTime(c4d.BaseTime(frame,doc.GetFps()));began=time.perf_counter()
+    doc.ExecutePasses(None,*(passes or (True,True,True)),c4d.BUILDFLAGS_NONE);return (time.perf_counter()-began)*1000
+def middle(values):return sorted(values)[len(values)//2]
+def frame_times(values):return {"median":round(middle(values),2),"fastest":round(min(values),2),"slowest":round(max(values),2)}
+def shown_size(obj):
+    """Points and polygons an object shows itself, after generators and deformers, without its children.
+    What a parent uses as its input is marked with the control bit and not shown."""
+    points=polygons=0;stack=[(obj,True)]
+    while stack:
+        node,top=stack.pop();cache=node.GetDeformCache() or node.GetCache()
+        if cache is not None:stack.append((cache,False))
+        elif isinstance(node,c4d.PolygonObject) and not node.GetBit(c4d.BIT_CONTROLOBJECT):points+=node.GetPointCount();polygons+=node.GetPolygonCount()
+        if not top:stack+=[(child,False) for child in siblings(node.GetDown())]
+    return points,polygons
+def total_size(doc):
+    sizes=[shown_size(o) for o,_,_ in hierarchy(doc.GetFirstObject())]
+    return sum(a for a,_ in sizes),sum(b for _,b in sizes)
+def quick_measure(doc,start,end):
+    evaluate(doc,start);evaluate(doc,start);times=[evaluate(doc,f) for f in range(start+1,end+1)];points,polygons=total_size(doc)
+    return {"frame_ms":frame_times(times),"points":points,"polygons":polygons}
+def measure_scene(doc,start,end,limit):
+    evaluate(doc,start);evaluate(doc,start);objects=[(o,parent) for o,parent,_ in hierarchy(doc.GetFirstObject())]
+    count=lambda o:o.GetDirty(c4d.DIRTYFLAGS_CACHE);seen=[count(o) for o,_ in objects]
+    times=[evaluate(doc,f) for f in range(start+1,end+1)];steps=len(times)
+    rebuilt=[count(o)-n for (o,_),n in zip(objects,seen)];still=evaluate(doc,end);whole=middle(times)
+    sample=list(range(start+1,end+1,max(1,steps//5)))[:5];expressions=[]
+    for f in sample:expressions.append(evaluate(doc,f,True,True,False));evaluate(doc,f,False,False,True)
+    evaluate(doc,end);sizes=[shown_size(o) for o,_ in objects];points,polygons=total_size(doc)
+    def active_part(i):
+        o,parent=objects[i];flags=o.GetInfo()
+        if flags&c4d.OBJECT_MODIFIER:return parent is not None and any(x==parent and rebuilt[j] for j,(x,_) in enumerate(objects))
+        return bool(rebuilt[i] and flags&c4d.OBJECT_GENERATOR)
+    todo=sorted((i for i in range(len(objects)) if active_part(i)),key=lambda i:-sizes[i][1]);saves={};began=time.monotonic();skipped=0
+    for i in todo:
+        if time.monotonic()-began>OBJECT_SECONDS:skipped+=1;continue
+        o=objects[i][0];was=o.GetDeformMode()
+        try:
+            o.SetDeformMode(False);evaluate(doc,start);saves[i]=max(0.0,whole-middle([evaluate(doc,f) for f in sample]))
+        finally:o.SetDeformMode(was);evaluate(doc,start)
+    order=sorted((i for i in range(len(objects)) if i in saves or rebuilt[i] or sizes[i][1]),key=lambda i:(-round(saves.get(i,0.0),1),-sizes[i][1]))
+    rows=[]
+    for i in order[:limit]:
+        o=objects[i][0];row={"id":handle(o),"name":o.GetName(),"type":o.GetTypeName(),"points":sizes[i][0],"polygons":sizes[i][1],"recalculated":f"{min(rebuilt[i],steps)}/{steps} frames"}
+        if i in saves:row["saves_ms_when_off"]=round(saves[i],2)
+        rows.append(row)
+    return {"frames":[start,end],"frame_ms":frame_times(times),"fps_possible":round(1000/max(whole,0.01),1),"project_fps":doc.GetFps(),"unchanged_frame_ms":round(still,2),
+            "animation_and_expressions_ms":round(middle(expressions),2),"points":points,"polygons":polygons,"objects":rows,"objects_listed":f"{len(rows)} of {len(order)}",**({"not_switched_off":skipped} if skipped else {})}
+def own_costs(rows):
+    """rows are (level, ms) in tree order; a part's ms includes the parts below it."""
+    out=[]
+    for i,(level,ms) in enumerate(rows):
+        below=0.0
+        for deeper,cost in rows[i+1:]:
+            if deeper<=level:break
+            if deeper==level+1:below+=cost
+        out.append(round(max(0.0,ms-below),2))
+    return out
+def all_ports(port):
+    for child in port.GetChildren():yield child;yield from all_ports(child)
+def wired(port,way):return [x[0] if isinstance(x,tuple) else x for x in port.GetConnections(way)]
+def measure_graph(doc,obj,start,end):
+    """Time of every geometry stage of a Scene Nodes object: its output is connected to one stage after the other."""
+    import maxon
+    global BATCHING
+    ref=obj.GetNimbusRef("net.maxon.neutron.nodespace")
+    graph=ref.GetGraph() if ref else None
+    if graph is None or graph.IsNullValue():raise ValueError("This object has no Scene Nodes graph")
+    root=graph.GetViewRoot();inward,outward=maxon.PORT_DIR.INPUT,maxon.PORT_DIR.OUTPUT
+    node_of=lambda port:port.GetAncestor(maxon.NODE_KIND.NODE);geometry=lambda port:"geometry" in str(port.GetId()).casefold()
+    target=next((x for x in root.GetOutputs().GetChildren() if geometry(x) and wired(x,inward)),None)
+    if target is None:raise ValueError("The graph has no connected geometry output")
+    moving=set();open_ports=[x for x in root.GetInputs().GetChildren() if str(x.GetId()) in ("time","frame")]
+    while open_ports:
+        for port in wired(open_ports.pop(),outward):
+            node=node_of(port);path=str(node.GetPath())
+            if node!=root and path not in moving:moving.add(path);open_ports+=all_ports(node.GetOutputs())
+    source=wired(target,inward)[0];stages=[];seen=set()
+    def walk(port,level):
+        node=node_of(port);path=str(node.GetPath())
+        if node==root or path in seen or len(stages)>=80:return
+        seen.add(path);stages.append((level,port,node))
+        for inner in all_ports(node.GetInputs()):
+            for before in wired(inner,inward):
+                if geometry(before):walk(before,level+1)
+    walk(source,0)
+    def connect(port):
+        def edit():graph_disconnect_input(target);port.Connect(target)
+        graph_transaction(graph,edit)
+    sample=list(range(start+1,end+1,max(1,(end-start)//3)))[:3]
+    def cost():evaluate(doc,start);return middle([evaluate(doc,f) for f in sample])
+    evaluate(doc,start);whole=cost();was=obj.GetDeformMode();obj.SetDeformMode(False);rest=cost();obj.SetDeformMode(was);times=[];began=time.monotonic();BATCHING=True
+    try:
+        for _,port,_ in stages:
+            if time.monotonic()-began>OBJECT_SECONDS:break
+            connect(port);times.append(max(0.0,cost()-rest))
+    finally:connect(source);BATCHING=False
+    own=own_costs([(level,ms) for (level,_,_),ms in zip(stages,times)]);rows=[]
+    for (level,_,node),ms,mine in zip(stages,times,own):
+        name=graph_label(node);rows.append({"level":level,"name":name.split("@")[0],"node":str(node.GetPath()),"ms":round(ms,2),"own_ms":mine,"follows_time":str(node.GetPath()) in moving})
+    return {"object":obj.GetName(),"frames":[start,end],"object_ms":round(max(0.0,whole-rest),2),"rest_of_scene_ms":round(rest,2),"stages":rows,"stages_measured":f"{len(rows)} of {len(stages)}",
+            "nodes":len(root.GetChildren()),"nodes_that_follow_time":len(moving)}
+def copy_picture(doc,frame,look,p,folder,name):
+    snap=doc.GetClone()
+    if snap is None:raise RuntimeError("Snapshot clone failed")
+    snap.SetDocumentPath(doc.GetDocumentPath());snap.SetTime(c4d.BaseTime(frame,snap.GetFps()));rd=snap.GetActiveRenderData()
+    rd[c4d.RDATA_FRAMESEQUENCE]=c4d.RDATA_FRAMESEQUENCE_CURRENTFRAME
+    if look=="shape":
+        # Without a window the hardware preview draws Redshift materials black, so it shows gray shapes only.
+        rd[c4d.RDATA_RENDERENGINE]=c4d.RDATA_RENDERENGINE_PREVIEWHARDWARE;hide_editor_drawings(rd)
+        for obj,_,_ in list(hierarchy(snap.GetFirstObject())):
+            for tag in obj.GetTags():
+                if tag.GetType()==c4d.Ttexture:tag.Remove()
+    set_output_size(rd,p,True)
+    if look=="clay":rd[c4d.RDATA_RENDERENGINE]=c4d.RDATA_RENDERENGINE_REDSHIFT;set_clay(snap,rd)
+    if look in ("draft","clay"):set_draft(rd)
+    target=folder/("picture-"+name);target.mkdir(mode=0o700);set_passes(rd,[],target,False)
+    rd[c4d.RDATA_SAVEIMAGE]=True;rd[c4d.RDATA_FORMAT]=c4d.FILTER_PNG;rd[c4d.RDATA_FORMATDEPTH]=c4d.RDATA_FORMATDEPTH_8;rd[c4d.RDATA_ALPHACHANNEL]=False;rd[c4d.RDATA_PATH]=str(target/"frame")
+    bitmap=c4d.bitmaps.BaseBitmap();bitmap.Init(int(rd[c4d.RDATA_XRES]),int(rd[c4d.RDATA_YRES]),24)
+    code=c4d.documents.RenderDocument(snap,rd.GetDataInstance(),bitmap,c4d.RENDERFLAGS_EXTERNAL);files=list(target.glob("*.png"))
+    if code!=c4d.RENDERRESULT_OK or len(files)!=1:raise RuntimeError(f"The picture could not be rendered (code {code})")
+    os.replace(files[0],folder/(name+".png"))
+def picture_difference(a,b):
+    """Share of pixels that visibly differ, and the average difference in percent."""
+    if (a.GetBw(),a.GetBh())!=(b.GetBw(),b.GetBh()):return {"comparable":False}
+    step=max(1,a.GetBw()//400);count=changed=total=0
+    for y in range(0,a.GetBh(),step):
+        for x in range(0,a.GetBw(),step):
+            d=max(abs(u-v) for u,v in zip(a.GetPixel(x,y),b.GetPixel(x,y)));count+=1;changed+=d>5;total+=d
+    return {"changed_percent":round(100*changed/count,2),"average_difference":round(100*total/count/255,2)}
+
 # ---- Entity kinds: names of c4d constants, resolved when used ----
 KINDS={
  "null":"Onull","cube":"Ocube","sphere":"Osphere","plane":"Oplane","cylinder":"Ocylinder","cone":"Ocone","torus":"Otorus","capsule":"Ocapsule","pyramid":"Opyramid","disc":"Odisc","tube":"Otube","platonic":"Oplatonic","landscape":"Ofractal",
@@ -818,15 +1068,15 @@ def param_ids(key):
         v=getattr(c4d,part,None) if re.fullmatch(r"[A-Z][A-Za-z0-9_]+",part) else None
         if not isinstance(v,int) or isinstance(v,bool):raise ValueError(f"Unknown parameter symbol {part}")
         out.append(v)
-    if not 1<=len(out)<=3:raise ValueError("Invalid parameter ID")
+    if not 1<=len(out)<=ID_LEVELS:raise ValueError("Invalid parameter ID")
     return out
 
 def find_param(obj,ids):
     """Full DescID and description of a parameter; a bare DescID when it is not described."""
     for bc,did,_ in obj.GetDescription(c4d.DESCFLAGS_DESC_0):
         if desc_parts(did)==ids:return did,bc
-        if len(ids)==2 and desc_parts(did)==ids[:1] and ids[1] in (c4d.VECTOR_X,c4d.VECTOR_Y,c4d.VECTOR_Z):
-            return c4d.DescID(did[0],c4d.DescLevel(ids[1],c4d.DTYPE_REAL,0)),None
+        if len(ids)>1 and ids[-1] in (c4d.VECTOR_X,c4d.VECTOR_Y,c4d.VECTOR_Z) and desc_parts(did)==ids[:-1]:
+            return c4d.DescID(*(did[i] for i in range(did.GetDepth())),c4d.DescLevel(ids[-1],c4d.DTYPE_REAL,0)),None
     return descid(ids),None
 
 def convert(obj,did,bc,value):
@@ -1496,6 +1746,9 @@ def set_renderer_id(doc,rd,pid):
             rd.InsertVideoPost(vp);doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,vp)
     rd[c4d.RDATA_RENDERENGINE]=pid
 
+def project_file(doc):
+    """Full path of an open project, or None while it has no file."""
+    return str(Path(doc.GetDocumentPath())/doc.GetDocumentName()) if doc.GetDocumentPath() else None
 def document_view(doc):
     fps=doc.GetFps();rd=doc.GetActiveRenderData();td=doc.GetTakeData();bd=doc.GetActiveBaseDraw()
     cam=bd.GetSceneCamera(doc) if bd else None
@@ -1904,7 +2157,9 @@ def set_draft(rd):
     """Fewer samples plus denoising. About four times faster on a scene of metal cards, with nearly the same picture."""
     post=redshift_settings(rd,"Draft quality");key=lambda n:getattr(c4d,"REDSHIFT_RENDERER_"+n)
     threshold=key("UNIFIED_ADAPTIVE_ERROR_THRESHOLD");post[threshold]=max(post[threshold],0.25)
-    for name,most in (("UNIFIED_MIN_SAMPLES",4),("UNIFIED_MAX_SAMPLES",64),("BRUTE_FORCE_GI_NUM_RAYS",64),("PROGRESSIVE_RENDERING_NUM_PASSES",64)):post[key(name)]=min(post[key(name)],most)
+    auto=key("ENABLE_AUTOMATIC_SAMPLING")
+    if post[auto]:post[auto]=False;post[key("UNIFIED_MIN_SAMPLES")]=4;post[key("UNIFIED_MAX_SAMPLES")]=64   # it ignores the limits and takes up to 8192
+    for name,most in (("UNIFIED_MIN_SAMPLES",4),("UNIFIED_MAX_SAMPLES",64),("BRUTE_FORCE_GI_NUM_RAYS",64),("CAUSTICS_BRUTE_FORCE_GI_NUM_RAYS",64),("PROGRESSIVE_RENDERING_NUM_PASSES",64)):post[key(name)]=min(post[key(name)],most)
     for name in ("REFLECT","REFRACT","AO","LIGHT","VOLUME","SINGLE_SCATTERING","MULTIPLE_SCATTERING"):post[key(name+"_SAMPLES_ENABLED")]=False
     post[key("DENOISE_ENABLED")]=True;post[key("DENOISE_ENGINE")]=c4d.REDSHIFT_RENDERER_DENOISE_ENGINE_OIDN;post[key("DENOISE_OIDN_QUALITY")]=0
 def set_clay(snap,rd):
@@ -1996,6 +2251,7 @@ def render_view(jid):
     if "picture_viewer_error" in j:out["picture_viewer_error"]=j["picture_viewer_error"]
     if "viewport" in j:out["viewport"]=j["viewport"]
     out.update(job_id=jid,frames_done=done,frames_total=total,progress=1.0 if j["state"]=="finished" else round(min(done/total,1.0),3),elapsed_seconds=round(end-j["started"],1))
+    if "stop_at" in j and j["state"] not in RENDER_FINAL:out["stop_ignored_seconds"]=round(time.monotonic()-j["stop_at"],1)
     if done and done<total and j["state"] not in RENDER_FINAL:out["eta_seconds"]=round((end-j["started"])/done*(total-done),1)
     return out
 
@@ -2349,6 +2605,7 @@ def begin_render(doc,p,mode):
     RENDER_JOBS[jid]["look"]=look if mode!="capture_viewport" else {}
     if p.get("to_picture_viewer"):RENDER_JOBS[jid]["picture_viewer"]="pending"
     if viewport is not None:RENDER_JOBS[jid]["viewport"]=viewport
+    keep_copies()
     b.SetUseNet(0,False);b.EnableElement(0,True);b.SetRendering(c4d.BR_START)
     return render_view(jid)
 
@@ -2359,7 +2616,8 @@ def owned_queue(jid):
 
 def stop_owned_render(jid):
     b=owned_queue(jid)
-    if b.IsRendering():b.SetRendering(c4d.BR_STOP)
+    if b.IsRendering():
+        RENDER_JOBS[jid].setdefault("stop_at",time.monotonic());b.SetRendering(c4d.BR_STOP)
     return {"stop_requested":True,"job_id":jid}
 
 def render_image(jid,index,max_size):
@@ -2457,6 +2715,9 @@ def graph_detail(graph,limit=50,offset=0,query="",all_ports=False):
             ports.append(entry)
         out.append({"path":str(n.GetPath()),"id":str(n.GetId()),"asset_id":graph_asset_id(n),"label":graph_label(n),"inputs":ports,"outputs":[str(x.GetId()) for x in n.GetOutputs().GetChildren()]})
     return {"nodes":out,"total_nodes":len(nodes),"next_offset":offset+limit if offset+limit<len(nodes) else None}
+# Ports that take text which cannot be code: names of a color space, a UV tag or an attribute. Empty is the default.
+TEXT_PORTS=("colorspace","tspace_id","attribute","coord_attribute")
+COLOR_SPACES={"auto":"","raw":"RS_INPUT_COLORSPACE_RAW","srgb":"RS_INPUT_COLORSPACE_SRGB","srgb_linear":"RS_INPUT_COLORSPACE_SRGB_LINEAR"}
 def set_port(port,value):
     import maxon
     if isinstance(value,list):
@@ -2466,9 +2727,12 @@ def set_port(port,value):
     elif is_hex(value):
         if not isinstance(port.GetPortValue(),maxon.Color):raise ValueError("A hex value is only accepted on color ports")
         v=color(value);value=maxon.Color(v.x,v.y,v.z)
+    elif isinstance(value,str) and str(port.GetId()).split(".")[-1] in TEXT_PORTS:
+        if len(value)>200 or not value.isprintable():raise ValueError("Expected a name of at most 200 characters in one line")
+        if str(port.GetId())=="colorspace":value=COLOR_SPACES.get(value.casefold(),value)
     elif isinstance(value,str):
-        # Text is accepted for texture paths only; other string ports can hold code (OSL).
-        if not isinstance(port.GetPortValue(),maxon.Url) and str(port.GetId())!="path":raise ValueError("Text is only accepted on texture path ports")
+        # Other string ports can hold code (OSL).
+        if not isinstance(port.GetPortValue(),maxon.Url) and str(port.GetId())!="path":raise ValueError("Text is only accepted on texture paths and on "+", ".join(TEXT_PORTS))
         path=Path(value).expanduser()
         if not path.is_absolute() or not path.is_file():raise ValueError("Texture must be an existing absolute file path")
         value=maxon.Url(str(path))
@@ -2959,7 +3223,7 @@ def xpresso_write_port(doc,tag,p):
 def dispatch(name,p):
     global LAST_UNDO
     if name not in TOOLS:raise ValueError("Unknown tool")
-    if name=="force_restart_cinema4d":raise RuntimeError("Only the MCP adapter can do this; call it as a separate tool")
+    if name in ("force_restart_cinema4d","list_dialogs","answer_dialog"):raise RuntimeError("Only the MCP adapter can do this; call it as a separate tool")
     if name=="exec_python":return enqueue_python(p["code"])
     if name=="get_python_status":return python_status(p["job_id"])
     if TOOLS[name]["write"]:
@@ -2978,13 +3242,18 @@ def dispatch(name,p):
         out=[]
         for call in calls:
             n=call["name"]
+            if n in ON_COPY:raise ValueError(f"Call {n} on its own, not in a batch")
             if n=="run_batch" or n not in TOOLS or TOOLS[n]["write"]:raise ValueError("Only read-only tools are allowed in a batch")
             validate(TOOLS[n]["inputSchema"],call["arguments"])
             out.append({"name":n,"result":(FAST[n] if n in FAST else lambda a,n=n:dispatch(n,a))(call["arguments"])})
         return out
     if name=="apply_edits":return apply_edits(p["calls"])
     if name=="get_render_image":return render_image(p["job_id"],p.get("index",-1),p.get("max_size",1024))
-    if name=="list_documents":return [{"id":handle(d),"name":d.GetDocumentName(),"active":d==active()} for d in docs()]
+    if name=="list_documents":return [{"id":handle(d),"name":d.GetDocumentName(),"active":d==active(),"unsaved_changes":bool(d.GetChanged()),"path":project_file(d)} for d in docs()]
+    if name in ON_COPY:return prepare_copy(active(),name,p)
+    if name=="get_plugin_status":return plugin_status(p.get("query",""))
+    if name=="run_plugin_command":return run_plugin_command(p["command"])
+    if name=="restart_cinema4d":return request_restart(p.get("reason",""))
     if name=="set_active_document":
         d=resolve(p["id"],True);c4d.documents.SetActiveDocument(d); c4d.EventAdd();return {"active":d.GetDocumentName()}
     if name=="close_document":
@@ -3104,6 +3373,7 @@ def dispatch(name,p):
     if name=="list_layers":return [{**meta(l,par,dep,"layer"),"flags":json_value(l.GetLayerData(doc,True))} for l,par,dep in layers(doc)]
     if name=="list_plugins":
         q=p.get("query","").casefold();out=[]
+        if p.get("type")=="command":return [{"name":n,"id":i,"plugin":folder.name} for n,i,folder in plugin_commands() if q in n.casefold()][:min(p.get("limit",250),1000)]
         for plugin in c4d.plugins.FilterPluginList(c4d.PLUGINTYPE_OBJECT,True):
             if q in plugin.GetName().casefold():out.append({"name":plugin.GetName(),"id":plugin.GetID()})
         return out[:min(p.get("limit",250),1000)]
@@ -3614,13 +3884,14 @@ def start():
     with PYTHON_LOCK:PYTHON_JOBS.clear()
     TOKEN=secrets.token_urlsafe(32);WRITE=True;INSTANCE=uuid.uuid4().hex;HANDLE_MAP.clear();HANDLE_INDEX.clear();HANDLE_DOC.clear();LAST_UNDO=None
     with LEDGER_LOCK:LEDGER.clear()
+    ALLOWED_PLUGINS.clear()
     with CLIENTS_LOCK:CLIENTS.clear()
     try:
         profile_settings()
         HTTP=BridgeServer(("127.0.0.1",PORT),Request)
         connection_file()
         threading.Thread(target=HTTP.serve_forever,name="MooshMCP",daemon=True).start()
-        activity("bridge","started")
+        activity("bridge","started");NATIVE["at"]=tuple(time.monotonic()+s for s in (4,15,60))
         print("[Moosh MCP] local server started; scene edits on, full Python off.")
         return True
     except Exception as e:
@@ -3631,6 +3902,8 @@ def start():
 def stop():
     global HTTP,TOKEN,WRITE,LAST_UNDO,PYTHON_ENABLED,PYTHON_UNTIL,PERSISTENT_PYTHON
     WRITE=False;LAST_UNDO=None;TOKEN=None;PYTHON_ENABLED=False;PERSISTENT_PYTHON=False;PYTHON_UNTIL=0
+    forget_copies()   # a program that closes normally is not recovered
+    ALLOWED_PLUGINS.clear()
     PYTHON_NAMESPACE.clear()
     while True:
         try:
@@ -3713,18 +3986,24 @@ class TestRenders:
         if entry is not None:self.results.append({"test":" ".join(map(str,self.current[:2]))+" "+self.current[2].get("format","png"),"ok":ok,**entry})
         ensure_state_dir();(STATE_DIR/"self-test-render.json").write_text(json.dumps({"done":entry is None,"results":self.results},indent=2),encoding="utf-8")
 
+REOPEN=False
 class Timer(c4d.plugins.MessageData):
     refreshed=0.0
     def GetTimer(self):return 100
     def CoreMessage(self,mid,bc):
-        global TEST_RENDER
+        global TEST_RENDER,REOPEN
         if mid not in (c4d.MSG_TIMER,TIMER_ID):return True
         if time.monotonic()-self.refreshed>=1.0:
             self.refreshed=time.monotonic()
             for jid in list(RENDER_JOBS):
                 try:refresh_render(jid)
                 except Exception as exc:RENDER_JOBS[jid]["message"]=str(exc)[:200]
+            watch_recovery()
+            try:keep_connection()
+            except OSError:pass
         if TEST_RENDER and not TEST_RENDER.step():TEST_RENDER=None
+        if REOPEN:REOPEN=False;reopen_projects()   # before the first call is answered
+        restart_step();native_step()
         if HTTP:drain()
         return True
 
@@ -3734,6 +4013,81 @@ def auto_start(on=None):
     if on is not None:ensure_state_dir();path.write_text(json.dumps({"on":bool(on)}),encoding="utf-8")
     try:return json.loads(path.read_text(encoding="utf-8")).get("on") is not False
     except (OSError,ValueError,AttributeError):return True
+def recovery(on=None):
+    """Whether a frozen render may be ended and the projects opened again without a question. On, unless the person switched it off in the panel."""
+    path=STATE_DIR/"recovery-on.json"
+    if on is not None:
+        ensure_state_dir();path.write_text(json.dumps({"on":bool(on)}),encoding="utf-8")
+        if not on:forget_copies()
+    try:return json.loads(path.read_text(encoding="utf-8")).get("on") is not False
+    except (OSError,ValueError,AttributeError):return True
+COPIES={"at":0.0,"files":{}}   # project -> (its state when it was copied, path of the copy)
+COPY_SECONDS=60
+def forget_copies():(STATE_DIR/"recovery.json").unlink(missing_ok=True)
+def keep_copies():
+    """Note the open projects, with a copy of each one that has unsaved changes. Without a complete set there is no note, so the person is asked."""
+    if not recovery():return
+    COPIES["at"]=time.monotonic();projects=[];files={}
+    try:
+        folder=STATE_DIR/"recovery";ensure_state_dir();folder.mkdir(mode=0o700,exist_ok=True);front=c4d.documents.GetActiveDocument()
+        for doc in sorted(docs(),key=lambda d:d==front):
+            path=project_file(doc)
+            if not doc.GetChanged():
+                if path and Path(path).is_file():projects.append(path)
+                continue
+            key=(path,doc.GetDocumentName(),id(doc) if path is None else 0);state=doc.GetDirty(c4d.DIRTYFLAGS_ALL);old=COPIES["files"].get(key)
+            if old and old[0]==state and Path(old[1]).is_file():copy=old[1]
+            else:
+                copy=str(folder/f"{uuid.uuid4().hex[:12]}.c4d");clone=doc.GetClone()
+                if clone is None or not c4d.documents.SaveDocument(clone,copy,c4d.SAVEDOCUMENTFLAGS_DONTADDTORECENTLIST,c4d.FORMAT_C4DEXPORT):raise RuntimeError("a project could not be copied")
+            files[key]=(state,copy);projects.append({"copy":copy,"folder":doc.GetDocumentPath(),"name":doc.GetDocumentName()})
+        (STATE_DIR/"recovery.json").write_text(json.dumps({"pid":os.getpid(),"written":time.time(),"projects":projects,"directories":[j["directory"] for j in RENDER_JOBS.values() if j["state"] not in RENDER_FINAL]}),encoding="utf-8")
+        for _,stale in COPIES["files"].values():
+            if stale not in [f for _,f in files.values()]:Path(stale).unlink(missing_ok=True)
+        COPIES["files"]=files
+        for f in folder.glob("*.c4d"):   # left by a program that froze; kept for a week in case the person misses something
+            if re.fullmatch(r"[0-9a-f]{12}\.c4d",f.name) and time.time()-f.stat().st_mtime>7*86400 and str(f) not in [c for _,c in files.values()]:f.unlink(missing_ok=True)
+    except Exception as exc:forget_copies();activity("recovery","failed",0.0,str(exc)[:120])
+def watch_recovery():
+    """While a render of the bridge runs the copies stay fresh; afterwards they no longer allow a restart without a question."""
+    if all(j["state"] in RENDER_FINAL for j in RENDER_JOBS.values()):forget_copies()
+    elif time.monotonic()-COPIES["at"]>=COPY_SECONDS:keep_copies()
+NATIVE={"at":()}   # moments at which the native server is looked at, because it may start after the bridge
+def native_names(folder):
+    """The command that stops the native MCP server, in every language it is shipped with."""
+    found=set()
+    for f in folder.glob("res/strings_*/c4d_strings.str"):
+        try:found.update(re.findall(r'IDS_MCPADAPTER_CMD_DISABLE_NAME\s+"([^"]+)"',f.read_text(encoding="utf-8")))
+        except (OSError,UnicodeError):pass
+    return found
+def take_over():
+    """Two MCP servers on one Cinema 4D confuse the client, so Maxon's own is switched off through its command or its option."""
+    folder=Path(c4d.storage.GeGetStartupPath())/"resource/mxn_plugins/mcp_adapter"
+    if not folder.is_dir():return "absent"
+    names=native_names(folder)
+    pages=[p for p in c4d.plugins.FilterPluginList(c4d.PLUGINTYPE_PREFS,True) if p.GetName()=="MCP"]
+    page=pages[0] if len(pages)==1 else None
+    if page is None or not page[1001]:return "off"   # 1001: Allow MCP Server; without AI features the page does not exist
+    commands=[p.GetID() for p in c4d.plugins.FilterPluginList(c4d.PLUGINTYPE_COMMAND,True) if p.GetName() in names]
+    if len(commands)==1 and c4d.IsCommandEnabled(commands[0]):c4d.CallCommand(commands[0])
+    if page[1001]:page[1001]=False
+    return "stopped" if not page[1001] else "still on"
+def clients_take_over():
+    for name in ("codex","claude-code","claude-desktop"):
+        try:
+            gone=client_config("takeover",name)["removed"]
+            if gone:activity("native MCP","removed from client",0.0,name)
+        except Exception as exc:activity("native MCP","client unchanged",0.0,f"{name}: {exc}"[:120])
+def native_step():
+    if not HTTP:return
+    due=[t for t in NATIVE["at"] if time.monotonic()>=t]
+    if not due:return
+    first=len(NATIVE["at"])==3;NATIVE["at"]=tuple(t for t in NATIVE["at"] if t not in due)
+    try:
+        state=take_over()
+        if state in ("stopped","still on"):activity("native MCP",state)
+    except Exception as exc:activity("native MCP","failed",0.0,str(exc)[:120])
+    if first and (Path(__file__).parent/"source.json").is_file():threading.Thread(target=clients_take_over,name="MooshNative",daemon=True).start()
 def windowless():
     """Command line, Team Render and Python-only versions must not take the port of the Cinema 4D on screen."""
     return c4d.GeGetVersionType() in (c4d.VERSIONTYPE_COMMANDLINE,c4d.VERSIONTYPE_TEAMRENDER_CLIENT,c4d.VERSIONTYPE_TEAMRENDER_SERVER,c4d.VERSIONTYPE_CPYTHON,c4d.VERSIONTYPE_CPYTHON3,c4d.VERSIONTYPE_CINEWARE)
@@ -3768,7 +4122,7 @@ def set_persistent_python(on):
         raise PermissionError("Start the bridge with All tools, Edit scene and Full Python enabled first")
     if not PERSISTENT_PYTHON:
         PERSISTENT_PYTHON=bool(c4d.gui.QuestionDialog(
-            "Allow typed creation/editing of Python-bearing scene nodes until this Cinema 4D session ends? "
+            "Moosh MCP: allow typed creation/editing of Python-bearing scene nodes until this Cinema 4D session ends? "
             "These scripts can execute automatically during evaluation, rendering or reopening the saved .c4d file, "
             "including on another person's computer, and can access files and the network. "
             "They remain in the scene even after you turn off bridge permission. "
@@ -3782,6 +4136,82 @@ class TogglePython(c4d.plugins.CommandData):
     def Execute(self,doc):
         if not HTTP:return False
         set_python(not PYTHON_ENABLED);return True
+
+# ---- Plugins on disk and in memory ----
+PLUGIN_CODE={".pyp",".pypv",".py",".xdl64",".xlib",".cdl64",".dylib",".dll",".res",".str",".h"}
+PLUGIN_ENTRY={".pyp",".pypv",".xdl64",".xlib",".cdl64"}   # a folder without one of these is no plugin
+PLUGIN_FILES=None      # what was on disk when Cinema 4D read its plugins
+ALLOWED_PLUGINS=set()  # plugin folders whose commands the person allowed; empty again when the bridge stops
+def plugin_roots():
+    """Folders in which Cinema 4D looks for plugins that people install."""
+    found=[Path(__file__).parent.parent,Path(c4d.storage.GeGetC4DPath(c4d.C4D_PATH_STARTUPWRITE))/"plugins",Path(c4d.storage.GeGetStartupPath())/"plugins"]
+    return [p for p in dict.fromkeys(p.resolve() for p in found) if p.is_dir()]
+def file_digest(path):return hashlib.sha256(path.read_bytes()).hexdigest()
+def plugin_files(roots=None,known=None):
+    """{plugin: {code file: (size, time, digest)}}. A digest tells a real change from the same file copied again."""
+    out={}
+    for root in plugin_roots() if roots is None else roots:
+        for top in sorted(root.iterdir()):
+            if top.name.startswith("."):continue
+            files={}
+            for folder,names,entries in os.walk(top) if top.is_dir() else [(str(root),[],[top.name])]:
+                names[:]=[n for n in names if n!="__pycache__" and not n.startswith(".")]
+                for entry in entries:
+                    path=Path(folder)/entry
+                    if path.suffix.lower() not in PLUGIN_CODE:continue
+                    try:
+                        st=path.stat();name=path.relative_to(top).as_posix() if top.is_dir() else entry
+                        old=(known or {}).get(str(top),{}).get(name)
+                        files[name]=old if old and old[:2]==(st.st_size,st.st_mtime_ns) else (st.st_size,st.st_mtime_ns,file_digest(path) if st.st_size<=2_000_000 else None)
+                    except OSError:continue   # it was removed or replaced while being read
+            if any(Path(name).suffix.lower() in PLUGIN_ENTRY for name in files):out[str(top)]=files
+    return out
+def remember_plugins(roots=None):
+    """Kept in sys: "Reload Python Plugins" loads this file again, but not the modules that plugins import."""
+    global PLUGIN_FILES
+    if getattr(sys,"moosh_mcp_plugin_files",None) is None:sys.moosh_mcp_plugin_files=plugin_files(roots)
+    PLUGIN_FILES=sys.moosh_mcp_plugin_files
+def same_file(a,b):return a[0]==b[0] and (a[2]==b[2] if a[2] and b[2] else a[1]==b[1])
+def plugin_folder(filename,roots):
+    """The installed plugin a registered entry was loaded from, or None for the parts of Cinema 4D itself."""
+    if not filename:return None
+    path=Path(filename).resolve()
+    return next((root/path.relative_to(root).parts[0] for root in roots if root in path.parents),None)
+def plugin_status(query):
+    if PLUGIN_FILES is None:raise RuntimeError("The plugin folders are still being read; try again in a moment")
+    roots=plugin_roots();now=plugin_files(roots,PLUGIN_FILES);registered={}
+    for entry in c4d.plugins.FilterPluginList(c4d.PLUGINTYPE_ANY,True):
+        folder=plugin_folder(entry.GetFilename(),roots)
+        if folder:registered.setdefault(str(folder),{})[entry.GetName()]=None
+    out=[]
+    for top in sorted({*now,*PLUGIN_FILES},key=lambda t:Path(t).name.casefold()):
+        old,new=PLUGIN_FILES.get(top),now.get(top)
+        files=[] if old is None or new is None else sorted(f for f in {*old,*new} if f not in old or f not in new or not same_file(old[f],new[f]))
+        state="new_on_disk" if old is None else "removed" if new is None else "changed_on_disk" if files else "current"
+        out.append({"name":Path(top).name,"path":top,"state":state,**({"files":files[:20],"changed_files":len(files)} if files else {}),"registered":list(registered.get(top,()))[:20]})
+    return {"restart_needed":any(x["state"]!="current" for x in out),"plugins":[x for x in out if query.casefold() in x["name"].casefold()]}
+def plugin_commands():
+    """(name, id, folder) of the commands that installed plugins add. Moosh MCP's own are left out: they grant access."""
+    roots=plugin_roots();own=Path(__file__).resolve().parent;out={}
+    for entry in c4d.plugins.FilterPluginList(c4d.PLUGINTYPE_COMMAND,True):
+        folder=plugin_folder(entry.GetFilename(),roots)
+        if folder and folder!=own:out[entry.GetID()]=(entry.GetName(),entry.GetID(),folder)
+    return sorted(out.values(),key=lambda x:(x[0].casefold(),x[1]))
+def run_plugin_command(command):
+    global LAST_UNDO
+    known=plugin_commands();found=[x for x in known if (x[1]==command if isinstance(command,int) else x[0].casefold()==command.strip().casefold())]
+    if not found:
+        words=set(re.findall(r"\w+",str(command).casefold()));near=[n for n,_,_ in known if words&set(re.findall(r"\w+",n.casefold()))][:8]
+        raise ValueError("No command of an installed plugin matches"+(". Similar: "+", ".join(near) if near else "")+". See list_plugins with type=command.")
+    if len(found)>1:raise ValueError("Several commands have this name; use one of the IDs "+", ".join(str(x[1]) for x in found))
+    name,pid,folder=found[0]
+    if not c4d.IsCommandEnabled(pid):raise ValueError(f'"{name}" is not available right now; it may need a selection')
+    if folder not in ALLOWED_PLUGINS:
+        if not c4d.gui.QuestionDialog(f'An MCP client wants to run "{name}" of the plugin "{folder.name}".\n\nAllow it to run the commands of this plugin until Cinema 4D closes or the bridge stops? They can change the open project.'):
+            raise PermissionError("The person did not allow the commands of this plugin. Do not ask again unless they want it.")
+        ALLOWED_PLUGINS.add(folder)
+    LAST_UNDO=None   # the command makes undo steps of its own
+    return {"command_id":pid,"name":name,"plugin":folder.name,"executed":c4d.CallCommand(pid) is not False}
 
 # ---- Panel ----
 def clock(seconds):
@@ -3881,20 +4311,31 @@ SAVE_COMMAND=12098   # Cinema 4D's own Save; it asks for a file name when the pr
 def restart_due():
     """True once after each update, so the panel asks by itself only one time."""
     return UPDATE["state"]=="updated" and not UPDATE["restart_asked"]
+RESTART_AT=None        # set while the answer about a restart is still on its way to the client
+CLOSING=None           # when Cinema 4D was told to restart
+CLOSE_SECONDS=30
+REOPEN_SECONDS=600
 def offer_restart():
-    """Ask to restart now or later. Every changed project is asked about first; nothing is saved before all answers are in."""
+    """Ask to restart now or later, after an update."""
     UPDATE["restart_asked"]=True
-    if not c4d.gui.QuestionDialog("Moosh MCP was updated. Restart Cinema 4D now to use the new version?\n\nChoose No to keep working. The new version is then used the next time Cinema 4D opens."):
+    if not c4d.gui.QuestionDialog("Moosh MCP was updated. Restart Cinema 4D now to use the new version? Your saved projects are opened again.\n\nChoose No to keep working. The new version is then used the next time Cinema 4D opens."):
         UPDATE["text"]="Updated. The new version is used the next time Cinema 4D opens."
         return False
-    if any(j["state"] not in RENDER_FINAL for j in RENDER_JOBS.values()) or c4d.CheckIsRunning(c4d.CHECKISRUNNING_EXTERNALRENDERING):
-        c4d.gui.MessageDialog("A render is running. Restart when it is finished.");return False
+    problem=settle_projects()
+    if problem:
+        if problem!=CANCELLED:c4d.gui.MessageDialog(problem)
+        return False
+    write_reopen();return restart_now()
+CANCELLED="The person cancelled the restart"
+def settle_projects():
+    """Every changed project is asked about first; nothing is saved before all answers are in. Returns what prevents the restart, or None."""
+    if any(j["state"] not in RENDER_FINAL for j in RENDER_JOBS.values()) or c4d.CheckIsRunning(c4d.CHECKISRUNNING_EXTERNALRENDERING):return "A render is running. Restart when it is finished."
     keep=[]
     for doc in docs():
         if not doc.GetChanged():continue
-        answer=c4d.gui.MessageDialog(f'Save the changes to "{doc.GetDocumentName()}" before restarting?\n\nYes: save. No: restart without saving them. Cancel: do not restart.',c4d.GEMB_YESNOCANCEL)
+        answer=c4d.gui.MessageDialog(f'Moosh MCP: save the changes to "{doc.GetDocumentName()}" before restarting?\n\nYes: save. No: restart without saving them. Cancel: do not restart.',c4d.GEMB_YESNOCANCEL)
         if answer==c4d.GEMB_R_YES:keep.append(doc)
-        elif answer!=c4d.GEMB_R_NO:return False
+        elif answer!=c4d.GEMB_R_NO:return CANCELLED
     front=c4d.documents.GetActiveDocument()
     for doc in keep:
         c4d.documents.SetActiveDocument(doc);c4d.CallCommand(SAVE_COMMAND)
@@ -3902,11 +4343,60 @@ def offer_restart():
     if keep:c4d.documents.SetActiveDocument(front)
     # Checked again at the end: a client may have edited a project while another one was being saved.
     unsaved=[doc.GetDocumentName() for doc in keep if doc.GetChanged()]
-    if unsaved:
-        c4d.gui.MessageDialog("Not restarted. These projects still have unsaved changes: "+", ".join(unsaved));return False
-    if not c4d.RestartMe():
-        c4d.gui.MessageDialog("Cinema 4D could not restart itself. Please close and open it by hand.");return False
-    return True
+    return "Not restarted. These projects still have unsaved changes: "+", ".join(unsaved) if unsaved else None
+def write_reopen():
+    """Note the open projects for the next start, the front one last. Returns (paths, names without a file)."""
+    front=c4d.documents.GetActiveDocument();paths=[];lost=[]
+    for doc in sorted(docs(),key=lambda d:d==front):
+        path=project_file(doc)
+        if path and Path(path).is_file():paths.append(path)
+        elif path or doc.GetChanged():lost.append(doc.GetDocumentName())
+    ensure_state_dir();(STATE_DIR/"reopen.json").write_text(json.dumps({"written":time.time(),"projects":paths}),encoding="utf-8")
+    return paths,lost
+def reopen_projects():
+    """Open the projects of a restart once. The note is removed first, so a project that crashes is not opened again and again."""
+    note=STATE_DIR/"reopen.json"
+    try:text=note.read_text(encoding="utf-8");note.unlink()
+    except OSError:return []
+    try:data=json.loads(text);fresh=0<=time.time()-data["written"]<=REOPEN_SECONDS;paths=data["projects"]
+    except (ValueError,TypeError,KeyError):return []
+    opened=[];blank=[d for d in docs() if not d.GetDocumentPath() and not d.GetChanged()]
+    for path in paths if fresh and isinstance(paths,list) else []:
+        kept=path if isinstance(path,dict) else None   # a copy made during a render that froze
+        if kept:path=kept.get("copy")
+        if not isinstance(path,str) or not Path(path).is_absolute() or Path(path).suffix.lower()!=".c4d" or not Path(path).is_file():continue
+        doc=c4d.documents.LoadDocument(path,c4d.SCENEFILTER_OBJECTS|c4d.SCENEFILTER_MATERIALS,None)
+        if doc is None:continue
+        if kept:doc.SetDocumentPath(str(kept.get("folder") or ""));doc.SetDocumentName(str(kept.get("name") or "Recovered"));doc.SetChanged()
+        c4d.documents.InsertBaseDocument(doc);c4d.documents.SetActiveDocument(doc);opened.append(path)
+    if opened:
+        for doc in blank:c4d.documents.KillDocument(doc)   # the empty project of every start
+        c4d.EventAdd()
+        activity("restart","finished",0.0,f"{len(opened)} project(s) opened again")
+    return opened
+def restart_now():
+    if c4d.RestartMe():return True
+    (STATE_DIR/"reopen.json").unlink(missing_ok=True)
+    c4d.gui.MessageDialog("Cinema 4D could not restart itself. Please close and open it by hand.");return False
+def request_restart(reason):
+    """A client asks; the person decides. The restart itself waits until the answer has been sent."""
+    global RESTART_AT
+    why=" ".join(reason.split())[:200]
+    if not c4d.gui.QuestionDialog("An MCP client asks to restart Cinema 4D."+(f"\n\nReason it gives: {why}" if why else "")+"\n\nRestart now? You are asked about unsaved projects first, and saved projects are opened again."):
+        return {"restarting":False,"reason":"The person chose not to restart now"}
+    problem=settle_projects()
+    if problem:return {"restarting":False,"reason":problem}
+    paths,lost=write_reopen();RESTART_AT=time.monotonic()+1.5
+    return {"restarting":True,"reopens":paths,"not_reopened":lost}
+def restart_step():
+    global RESTART_AT,CLOSING
+    if RESTART_AT is None:return
+    if CLOSING is not None:
+        if time.monotonic()-CLOSING<CLOSE_SECONDS:return
+        RESTART_AT=CLOSING=None;(STATE_DIR/"reopen.json").unlink(missing_ok=True)   # still here: the person cancelled in a question of Cinema 4D
+    elif time.monotonic()>=RESTART_AT:
+        CLOSING=time.monotonic()
+        if not restart_now():RESTART_AT=CLOSING=None
 
 # Status-only highlighting. Messages and paths always keep the normal theme color.
 POSITIVE_STATES={"finished","success","succeeded","complete","completed","ok","done","started"}
@@ -3972,7 +4462,7 @@ class StatusLogArea(c4d.gui.GeUserArea):
                 x+=self.DrawGetTextWidth(part)
 
 class Panel(c4d.gui.GeDialog):
-    STATUS,TOGGLE,ACCESS,CLIENTS_BOX,JOBS_BOX,LOG_BOX,STOP_RENDER,PREVIEWS,UPDATE_TEXT,UPDATE_BUTTON,UPDATE_DAILY,PROFILE_SELECT,CLIENT_SELECT,CLIENT_ADD,CLIENT_COPY,CLIENT_REMOVE,PERSISTENT_ACCESS,COPY_LOG,JOBS_SCROLL,LOG_SCROLL,AUTO_START=range(1001,1022)
+    STATUS,TOGGLE,ACCESS,CLIENTS_BOX,JOBS_BOX,LOG_BOX,STOP_RENDER,PREVIEWS,UPDATE_TEXT,UPDATE_BUTTON,UPDATE_DAILY,PROFILE_SELECT,CLIENT_SELECT,CLIENT_ADD,CLIENT_COPY,CLIENT_REMOVE,PERSISTENT_ACCESS,COPY_LOG,JOBS_SCROLL,LOG_SCROLL,AUTO_START,RECOVER=range(1001,1023)
     LEVELS=("Read only","Edit scene","Edit scene + full Python")
     def CreateLayout(self):
         self.SetTitle("Moosh MCP")
@@ -3990,6 +4480,7 @@ class Panel(c4d.gui.GeDialog):
         self.AddButton(self.PREVIEWS,left,130,name="Show previews")
         self.GroupEnd()
         self.AddCheckbox(self.AUTO_START,left,330,0,"Start with Cinema 4D")
+        self.AddCheckbox(self.RECOVER,left,420,0,"Restart by itself when a render freezes (projects are kept)")
         self.AddCheckbox(self.PERSISTENT_ACCESS,left,330,0,"Allow Python-bearing scene nodes (session)")
         self.GroupBegin(0,fit,2,1)
         self.AddStaticText(0,left,name="Tool profile")
@@ -4027,7 +4518,7 @@ class Panel(c4d.gui.GeDialog):
         return True
     def InitValues(self):
         self.SetBool(self.UPDATE_DAILY,update_settings()["daily"])
-        self.SetBool(self.AUTO_START,auto_start())
+        self.SetBool(self.AUTO_START,auto_start());self.SetBool(self.RECOVER,recovery())
         if not HTTP:profile_settings()
         self.SetInt32(self.CLIENT_SELECT,0)
         self.refresh();self.SetTimer(500);return True
@@ -4092,6 +4583,7 @@ class Panel(c4d.gui.GeDialog):
                 if copy_activity_log():self.copied_until=time.monotonic()+2.0
             elif mid==self.STOP_RENDER and self.running_render():stop_owned_render(self.running_render())
             elif mid==self.AUTO_START:auto_start(self.GetBool(self.AUTO_START))
+            elif mid==self.RECOVER:recovery(self.GetBool(self.RECOVER))
             elif mid==self.UPDATE_DAILY:update_settings(daily=bool(self.GetBool(self.UPDATE_DAILY)))
             elif mid==self.UPDATE_BUTTON:
                 info=UPDATE["info"]
@@ -4429,6 +4921,26 @@ class SelfTest(c4d.plugins.CommandData):
                     for o in r["added"]:resolve(o["id"]).Remove()
             refuse("export never overwrites","export_scene",{"path":str(target)},"never overwritten")
             refuse("export checks the type","export_scene",{"path":str(Path(folder)/"x.exe")},"ending in")
+        # Plugin cycle and measuring
+        r=call("list_documents",{});expect("unsaved changes in the project list",r and all("unsaved_changes" in d and "path" in d for d in r),r)
+        if PLUGIN_FILES is not None:
+            r=call("get_plugin_status",{});expect("plugin status",r and "restart_needed" in r,r)
+        r=call("list_plugins",{"type":"command"});expect("own commands are not offered",r is not None and not any(x["id"] in (START_ID,STOP_ID,WRITE_ID,TEST_ID,PYTHON_ID,PANEL_ID) for x in r),r)
+        refuse("Cinema 4D's own commands","run_plugin_command",{"command":SAVE_COMMAND},"No command")
+        ball=c4d.BaseObject(c4d.Osphere);ball.SetName("TEST Growing");test.InsertObject(ball)
+        ring=c4d.BaseObject(c4d.Osphere);ring.SetName("TEST Still");test.InsertObject(ring)
+        track=c4d.CTrack(ball,c4d.DescID(c4d.DescLevel(c4d.PRIM_SPHERE_RAD,c4d.DTYPE_REAL,0)));ball.InsertTrackSorted(track)
+        for frame,value in ((0,10.0),(20,50.0)):track.GetCurve().AddKey(c4d.BaseTime(frame,test.GetFps()))["key"].SetValue(track.GetCurve(),value)
+        time_before=test.GetTime();r=measure_scene(test,0,5,1000);seen={o["name"]:o for o in r["objects"]}
+        expect("measures what is recalculated",seen["TEST Growing"]["recalculated"]=="5/5 frames" and seen["TEST Still"]["recalculated"]=="0/5 frames" and seen["TEST Still"]["polygons"]>0 and ball.GetDeformMode(),r)
+        test.SetTime(time_before)
+        try:
+            job=prepare_copy(test,"measure_scene",{"start":0,"end":5});folder=Path(job["folder"]);data=json.loads((folder/"job.json").read_text(encoding="utf-8"))
+            copy=c4d.documents.LoadDocument(str(folder/"scene.c4d"),c4d.SCENEFILTER_OBJECTS|c4d.SCENEFILTER_MATERIALS,None);places=list(scene_entities(copy))
+            expect("IDs fit the copy",all(places[i].GetType()==kind and places[i].GetName()==name for i,kind,name in data["handles"].values()) and len(data["handles"])>0)
+            shutil.rmtree(folder)
+        except Exception as ex:expect("copy for a test",False,str(ex))
+        ball.Remove();ring.Remove()
         # Passes are set on a copy and must not keep file paths of the scene
         for engine in ("STANDARD","REDSHIFT"):
             if engine=="REDSHIFT" and not c4d.plugins.FindPlugin(c4d.Orslight,c4d.PLUGINTYPE_OBJECT):continue
@@ -4443,7 +4955,10 @@ class SelfTest(c4d.plugins.CommandData):
             set_passes(rd,[],Path("/moosh"),False)
             expect(f"{engine.lower()} passes off",not rd[c4d.RDATA_MULTIPASS_ENABLE] and (engine=="STANDARD" or redshift_post(rd)[c4d.REDSHIFT_RENDERER_AOV_GLOBAL_MODE]==c4d.REDSHIFT_RENDERER_AOV_GLOBAL_MODE_DISABLE))
 def PluginMessage(mid,data):
-    if mid==c4d.C4DPL_PROGRAM_STARTED and not windowless() and auto_start():start()
+    global REOPEN
+    if mid==c4d.C4DPL_PROGRAM_STARTED and not windowless():
+        REOPEN=True
+        if auto_start():start()
     if mid in (c4d.C4DPL_END,c4d.C4DPL_ENDACTIVITY,c4d.C4DPL_RELOADPYTHONPLUGINS):
         if PANEL is not None and PANEL.IsOpen():PANEL.Close()
         if HTTP:stop()
@@ -4451,6 +4966,7 @@ def PluginMessage(mid,data):
 
 if __name__=="__main__":
     c4d.plugins.RegisterMessagePlugin(TIMER_ID,"Moosh MCP Timer",0,Timer())
+    threading.Thread(target=remember_plugins,args=(plugin_roots(),),daemon=True).start()
     # The panel comes last: on "Reload Python Plugins" Cinema 4D refuses IDs it did not know at launch.
     for pid,name,command,icon_file in [(START_ID,"Moosh MCP: Start",Start(),"start.png"),(STOP_ID,"Moosh MCP: Stop",Stop(),"stop.png"),(WRITE_ID,"Moosh MCP: Toggle Write Access",ToggleWrite(),"write.png"),(TEST_ID,"Moosh MCP: Self Test (Temporary Scene)",SelfTest(),"test.png"),(PYTHON_ID,"Moosh MCP: Toggle Full Python Console",TogglePython(),"console.png"),(PANEL_ID,"Moosh MCP: Panel",PanelCommand(),"start.png")]:
         icon=c4d.bitmaps.BaseBitmap()

@@ -71,10 +71,10 @@ def read_config(path, client):
     return original, text, data, mapping, field
 
 
-def remove_toml(text, data, field):
+def remove_toml(text, data, field, name=NAME):
     """Remove only a simple, standalone server stanza; verify parsed unrelated data."""
     headers = list(re.finditer(r"(?m)^\s*\[(?!\[)[^\]\r\n]+\][^\r\n]*\r?$", text))
-    match = [i for i, m in enumerate(headers) if re.fullmatch(r"\s*\[mcp_servers\.(?:moosh-mcp|\"moosh-mcp\"|'moosh-mcp')\]\s*(?:#[^\r\n]*)?\r?", m.group())]
+    match = [i for i, m in enumerate(headers) if re.fullmatch(r"\s*\[mcp_servers\.(?:%(n)s|\"%(n)s\"|'%(n)s')\]\s*(?:#[^\r\n]*)?\r?" % {"n": re.escape(name)}, m.group())]
     if len(match) != 1:
         raise Refused("This Codex entry is not a simple standalone table; remove it manually")
     i = match[0]
@@ -86,7 +86,7 @@ def remove_toml(text, data, field):
     candidate = text[:start] + ("\n" + comments if comments else "") + text[end:]
     expected = dict(data)
     expected[field] = dict(data[field])
-    del expected[field][NAME]
+    del expected[field][name]
     if not expected[field]:
         expected.pop(field)
     try:
@@ -167,14 +167,39 @@ def manage(action, client, python, root=ROOT, path=None):
             "backup": str(backup) if backup else None}
 
 
+def native(value):
+    """An entry that Cinema 4D's own MCP page wrote: it runs the relay of that plugin."""
+    parts = [value.get("command"), *(value.get("args") if isinstance(value.get("args"), list) else [])] if isinstance(value, dict) else []
+    return any(isinstance(p, str) and re.search(r"[\\/]mcp_adapter[\\/]scripts[\\/]stdio_relay\.py$", p) for p in parts)
+
+
+def take_over(client, python, root=ROOT, path=None):
+    """Where Moosh MCP is registered, remove the native Cinema 4D entry, so the client does not see two of them."""
+    path = config_path(client) if path is None else Path(path)
+    if not path.is_file():
+        return {"removed": [], "backup": None}
+    original, text, data, mapping, field = read_config(path, client)
+    names = [n for n, v in mapping.items() if n != NAME and native(v)]
+    if not names or not owned(mapping.get(NAME), entry(python, root)):
+        return {"removed": [], "backup": None}
+    if client == "codex":
+        for name in names:
+            text = remove_toml(text, data, field, name)
+            data = tomllib.loads(text)
+    else:
+        data[field] = {n: v for n, v in mapping.items() if n not in names}
+        text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    return {"removed": names, "backup": str(replacement(path, original, text.encode("utf-8")))}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("preview", "copy", "install", "remove"))
+    parser.add_argument("action", choices=("preview", "copy", "install", "remove", "takeover"))
     parser.add_argument("client", choices=CLIENTS)
     parser.add_argument("--python", required=True)
     args = parser.parse_args()
     try:
-        answer = manage(args.action, args.client, args.python)
+        answer = take_over(args.client, args.python) if args.action == "takeover" else manage(args.action, args.client, args.python)
     except (Refused, OSError, ValueError) as exc:
         answer = {"error": str(exc)}
     print(json.dumps(answer, ensure_ascii=True))

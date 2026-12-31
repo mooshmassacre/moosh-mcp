@@ -13,6 +13,7 @@ class Base(unittest.TestCase):
         self.p,self.c4d=fake_c4d.load()
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.p.STATE_DIR=Path(self.temp.name)/"state";self.p.STATE_FILE=self.p.STATE_DIR/"connection.json"
+        p=mock.patch.object(server.restart,"STATE",self.p.STATE_DIR);p.start();self.addCleanup(p.stop)
 
 class Logic(Base):
     def test_validation(self):

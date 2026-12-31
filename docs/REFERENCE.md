@@ -18,7 +18,7 @@ The panel can install, copy, or remove the Moosh MCP configuration for Codex, Cl
 **Allow Python-bearing scene nodes** is a separate, session-only local approval available only with All tools, Edit scene and Full Python enabled. These Python tags/generators can persist in the saved C4D file and execute when the scene is evaluated or reopened. Disabling access does not delete code already saved. OSL/COFFEE and script-capable graph nodes remain excluded from typed graph operations.
 
 ## Main tools
-There are 86 tools; `plugin/Moosh MCP/tools.json` lists them all.
+There are 93 tools; `plugin/Moosh MCP/tools.json` lists them all.
 
 - **See the result:** `render_preview_image` and `capture_viewport` return an image. `capture_viewport(view="editor")` uses a detached snapshot of the active editor camera and provides viewport metadata, but cannot capture raw UI overlays. `get_render_image` returns a frame of a bridge-owned job.
 - **Create:** `create_entity` covers primitives, splines, text, generators, deformers, MoGraph, volumes, lights and cameras; use type IDs or symbols for installed object, material, tag, shader or video-post plugins. Read and write local/global transforms and sample keyed transforms; select objects, tags and materials and reorder hierarchy.
@@ -39,6 +39,7 @@ There are 86 tools; `plugin/Moosh MCP/tools.json` lists them all.
 - **Several edits at once:** `apply_edits` runs up to 50 edits as one undo step. Later edits can use earlier results (`"$0.id"`). If one fails, all are rolled back, node materials included. Document timeline/settings, editor activation and file writes are not part of batches. RenderData activation must be disabled inside a batch.
 - **Many entities in one edit:** `for_each` runs an edit on every match and fills in its ID: `{"name":"set_parameters","for_each":{"name":"Card *"},"arguments":{"values":{...}}}`. `name` is the whole name and `*` stands for any text; `kind` is `objects` (default), `tags`, `materials` or `layers`; `type_id` and `ids` narrow it further. No match is an error, so a typo is noticed.
 - **A picture with the edits:** `apply_edits` with `preview` set to `viewport`, `draft`, `clay` or `render` returns the image in the same answer. If the picture fails, the answer says that the edits were applied.
+- **Texture color space and UV channel:** `tex0/colorspace` takes `raw`, `srgb`, `auto` or the name of a color space, `tspace_id` the name of a UVW tag. An unknown name is not reported by Redshift.
 - **Short port names:** node ports are listed and accepted without the asset ID in front, such as `base_color` or `tex0/path`. Full IDs still work, and `space` also accepts `redshift` and `standard`.
 - **Large scenes:** start with `get_scene_summary`, then filter and page `list_entities`. `list_textures` finds missing files.
 
@@ -55,10 +56,25 @@ Cinema 4D stores colors in the render space of the project (ACEScg by default), 
 
 ## Draft and clay
 `render_preview_image`, `start_render`, `start_queued_render` and `render_to_file_blocking` accept:
-- `quality="draft"`: Redshift only. Fewer samples plus denoising. On a scene of metal cards a frame took 4.5 instead of 20 seconds with nearly the same picture; fine texture gets softer.
+- `quality="draft"`: Redshift only. Fewer samples plus denoising; automatic sampling is off, because it ignores the limits. On a scene of metal cards a frame took 4.5 instead of 20 seconds with nearly the same picture; fine texture gets softer.
 - `clay=true`: one gray material and a neutral light from the camera side, to judge form. It always uses Redshift and replaces the scene's lights.
 
 Both change only the snapshot that is rendered, never the scene, and can be combined.
+
+## Test bench
+`measure_scene` and `test_on_copy` work on a snapshot in a second Cinema 4D without a window (`c4dpy`, part of the installation). The open project is never changed, and unsaved work is included. The snapshot is private and deleted afterwards. Expect some 10 to 40 seconds, most of it for starting; one runs at a time, so they do not spoil each other's times.
+
+- **`measure_scene`** reports the time per frame, points and polygons, and how many frames each object was recalculated in. `saves_ms_when_off` is how much faster a frame gets without the object, including whatever depends on it, so the values do not add up. `unchanged_frame_ms` is the cost when nothing moves.
+- **`measure_scene(graph=<object ID>)`** measures a Scene Nodes object: each geometry stage with its time (`ms`, including the stages below it), its own share (`own_ms`) and whether it follows the time. Nodes that compute numbers are counted in the stage that uses them. Small differences are noise.
+- **`test_on_copy`** runs edits as in `apply_edits`, or opens another trusted scene with `against`, and returns numbers and two pictures, before and after. `look="shape"` (default) shows gray forms without materials, because the fast preview without a window draws Redshift materials black; use `draft` or `render` for materials.
+
+Times do not include drawing the viewport, so playback in the open Cinema 4D is somewhat slower. Simulations that need every frame from the start are only right when the range begins there. Installed plugins are loaded in the second Cinema 4D too, the versions that are on disk. If the copy does not show the geometry that the open project shows, the call stops instead of reporting wrong times.
+
+## Working on plugins
+- **`list_documents`** tells which projects have unsaved changes and where they are stored.
+- **`get_plugin_status`** compares the code files of installed plugins with those present when Cinema 4D started. The same file copied again is not a change. After *Reload Python Plugins* it still reports the change, because modules imported by a plugin may be the old ones.
+- **`restart_cinema4d`** asks you first, then about each project with unsaved changes. Cinema 4D closes, opens again and loads the saved projects; the note for that is used once and expires after ten minutes. Restarting after a Moosh MCP update does the same. Projects that were never saved cannot be reopened and are named in the answer.
+- **`run_plugin_command`** runs a menu command of an installed plugin without full Python. You are asked once per plugin; the permission ends when Cinema 4D closes or the bridge stops. Commands of Cinema 4D itself and of Moosh MCP are refused. `list_plugins(type="command")` lists what is available.
 
 ## Jobs
 Every call has a request ID and never runs twice under the same one. After a timeout the adapter asks what happened instead of sending the call again; `get_request_status` and `list_jobs` do the same by hand. The record lasts for one bridge session and about 300 edits.
@@ -70,8 +86,22 @@ Renders use a snapshot of the scene and never touch queue entries they did not c
 ## If Cinema 4D is closed
 A tool call opens it and waits up to 50 seconds for the bridge, then runs once. It picks the installed Cinema 4D that has the plugin. If Cinema 4D needs longer, the call reports that it did not run. Questions about a render, script or request of the last session do not open it, and neither does an idle client. If Cinema 4D is open but the bridge is off, the person must press Start. It works on macOS and Windows; Windows has not been tried live.
 
+## If a question holds Cinema 4D
+While Cinema 4D shows a question, such as "Save changes before quitting?", it answers nothing else. `list_dialogs` reads the question and its buttons, and `answer_dialog` presses one. Both run in the MCP adapter, so they also work when the bridge is silent. A call that gets stuck behind a question says so after about five seconds instead of waiting, and `force_restart_cinema4d` refuses, because Cinema 4D is not frozen.
+
+- Cancel, or the only button of a message, can be pressed at once. For every other button the client must ask you first and say that you chose it.
+- A button is pressed only if the question is still the one that was read.
+- Questions of Moosh MCP itself (edit access, Full Python, restart, update) can only be answered by you, on the screen.
+- Questions of the system, such as access to the Desktop folder, belong to the system and are not listed. You answer them on the screen.
+
+On macOS the program that runs your MCP client needs **System Settings > Privacy & Security > Accessibility**; without it the tools say so. Windows uses UI Automation and has not been tried live. Windows that Cinema 4D or a plugin draws itself may show no buttons; then only you can answer.
+
 ## If Cinema 4D stops responding
 `force_restart_cinema4d` runs in the MCP adapter, so it works while Cinema 4D and the plugin are frozen. It waits about 45 seconds and refuses if Cinema 4D answers in that time. Then a system dialog outside Cinema 4D asks you to keep waiting or force the restart. **Unsaved changes are lost**; without an answer, nothing is closed. Afterwards it opens Cinema 4D again and waits for the bridge. If the bridge was stopped, the tool cannot tell whether Cinema 4D is frozen and closes nothing. It works on macOS and Windows; Windows has not been tried live.
+
+**Frozen renders (Octane, Redshift or any other engine).** While a render of the bridge runs, every project with unsaved changes is copied about once a minute into the private folder of the bridge, and the adapter of each connected client looks every ten seconds whether Cinema 4D still answers. If it does not, writes no new frame and the system confirms that it hangs, the adapter closes it and opens the projects again from those copies, without a question. That happens after five minutes, or after fifteen while the program still uses the processor, because a heavy scene can need minutes before its render starts. A render that still runs a minute after `stop_render` counts as frozen too. The projects keep their name and folder and count as unsaved; the render is not repeated. If Cinema 4D only waits for an answer, or its state cannot be read (on macOS the client needs the Accessibility permission for that), nothing is closed. At least one MCP client must be open. Switch it off in the panel with **Restart by itself when a render freezes**. Copies are kept for a week. Tried live on macOS with a suspended Cinema 4D during a Physical render; not yet on Windows or with Octane.
+
+**Maxon's own MCP server.** When the bridge starts it switches off the native server of Cinema 4D (Preferences > MCP > Allow MCP Server) and removes the native entry from Codex, Claude Code and Claude Desktop where Moosh MCP is registered, with a backup of each file. No file of Maxon is changed. To use the native server again, switch it on after Moosh MCP has started. It is not loaded at all while the AI features of Cinema 4D are off. Only tested offline so far.
 
 ## Updates
 The panel shows when a newer version tag (`v1.2.3`) exists in the git remote this clone came from, and lists what changed. It looks when the panel first opens and then once a day; clear **Check daily** to look only on demand. Nothing is installed without your click and confirmation.

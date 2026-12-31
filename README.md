@@ -9,7 +9,7 @@ A local Model Context Protocol (MCP) bridge for **Cinema 4D 2027**, connecting C
   <a href="https://github.com/mooshmassacre/moosh-mcp/actions/workflows/tests.yml"><img alt="CI tests" src="https://github.com/mooshmassacre/moosh-mcp/actions/workflows/tests.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/mooshmassacre/moosh-mcp?style=flat"></a>
   <a href="#install"><img alt="Cinema 4D 2027" src="https://img.shields.io/badge/Cinema%204D-2027-1574BE?style=flat"></a>
-  <a href="plugin/Moosh%20MCP/tools.json"><img alt="86 MCP tools" src="https://img.shields.io/badge/MCP-86%20tools-166D79?style=flat"></a>
+  <a href="plugin/Moosh%20MCP/tools.json"><img alt="93 MCP tools" src="https://img.shields.io/badge/MCP-93%20tools-166D79?style=flat"></a>
   <a href="docs/REFERENCE.md"><img alt="Documentation" src="https://img.shields.io/badge/docs-reference-525252?style=flat"></a>
   <a href="docs/ROADMAP.md"><img alt="Roadmap" src="https://img.shields.io/badge/roadmap-planned-E3A54B?style=flat"></a>
   <a href="https://github.com/mooshmassacre/moosh-mcp/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/mooshmassacre/moosh-mcp?style=flat&amp;logo=github"></a>
@@ -24,6 +24,8 @@ A local Model Context Protocol (MCP) bridge for **Cinema 4D 2027**, connecting C
 - Asset Browser search, insertion and local publishing.
 - Import/export, undoable batch edits of many objects and node materials at once, and an optional full Python console.
 - Opens Cinema 4D when a tool is called while it is closed.
+- A test bench: what makes a scene slow, and edits tried on a copy with pictures and numbers before and after.
+- Help for plugin authors: notices a plugin that is newer than the loaded one, restarts and reopens your projects, and runs a plugin's commands once you allow it.
 - Forced restart when Cinema 4D stops responding, only after you confirm it.
 - Native panel with connection status, access controls, profiles, jobs and copyable activity logs.
 
@@ -31,11 +33,11 @@ Browse the [tool catalog](plugin/Moosh%20MCP/tools.json) or [technical reference
 
 ## Why Moosh MCP?
 
-Moosh MCP is an independent bridge that expands the native Maxon MCP tool surface with 16 additional tools in the reviewed Cinema 4D 2027 inventory, alongside production-focused controls for scene workflows, rendering, and job management.
+Moosh MCP is an independent bridge that expands the native Maxon MCP tool surface with 23 additional tools in the reviewed Cinema 4D 2027 inventory, alongside production-focused controls for scene workflows, rendering, and job management.
 
 | Workflow | Moosh MCP |
 | --- | --- |
-| Extended tool surface | 86 tools, including 18 additional tool names beyond the 68-name native inventory reviewed for this release |
+| Extended tool surface | 93 tools, including 25 additional tool names beyond the 68-name native inventory reviewed for this release |
 | Production visibility | Live jobs, request IDs, progress, cancellation, render observation and copyable, color-coded logs |
 | Scene workflow | Scene summaries, texture checks, material inspection, easing-based animation, undoable batches, fur, and a studio with backdrop, lights and camera |
 | Pipeline controls | Renderer discovery, export, XPresso operator discovery and safe local asset publishing |

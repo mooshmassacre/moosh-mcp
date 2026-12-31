@@ -16,6 +16,30 @@ class Case(unittest.TestCase):
         self.p,self.c4d=load();self.p.WRITE=True
         without(self.c4d,"CHECKISRUNNING_INTERNALRENDERING","CHECKISRUNNING_PAINTER")
 
+class NestedParameters(Case):
+    """Controls of Scene Nodes objects spell their names in the ID: [777, "caus", "tics", 1], up to 13 levels."""
+    IDS=[777,1667331443,1953063795,1]
+    class Level:
+        def __init__(self,id,dtype=0,creator=0):self.id=id;self.dtype=dtype
+    class Did(list):
+        def GetDepth(self):return len(self)
+    def test_an_id_that_the_description_gave_is_accepted(self):
+        self.assertEqual(self.p.param_ids(self.IDS),self.IDS)
+        self.assertEqual(self.p.param_ids([777]*13),[777]*13)
+        self.assertEqual(self.p.param_ids(",".join(map(str,self.IDS))),self.IDS)
+        self.c4d.DescLevel=self.Level;self.c4d.DescID=lambda *levels:self.Did(levels)
+        self.assertEqual(self.p.desc_parts(self.p.descid(self.IDS)),self.IDS)
+    def test_one_component_of_a_nested_vector(self):
+        c=self.c4d;c.DescLevel=self.Level;c.DescID=lambda *levels:self.Did(levels)
+        full=self.Did(self.Level(i) for i in self.IDS)
+        obj=type("Obj",(),{"GetDescription":lambda _,flags:[({},full,None)]})()
+        did,bc=self.p.find_param(obj,self.IDS+[c.VECTOR_Y]);self.assertIsNone(bc)
+        self.assertEqual(self.p.desc_parts(did),self.IDS+[c.VECTOR_Y]);self.assertEqual(did[-1].dtype,c.DTYPE_REAL)
+    def test_endless_ids_are_refused(self):
+        for bad in ([],[1]*33):
+            with self.assertRaisesRegex(ValueError,"Invalid"):self.p.param_ids(bad)
+            with self.assertRaisesRegex(ValueError,"Invalid"):self.p.descid(bad)
+
 class Busy(Case):
     def running(self,*names):
         flags={getattr(self.c4d,"CHECKISRUNNING_"+n) for n in names};self.c4d.CheckIsRunning=lambda f:f in flags

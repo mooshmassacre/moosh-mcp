@@ -16,6 +16,19 @@ class Graphs(unittest.TestCase):
         self.p.validate(tools["apply_xpresso_graph"],{"id":"cube","name":"legacy","value":0.5})
         self.p.validate(tools["apply_xpresso_graph"],{"id":"cube","tag":"tag","nodes":[{"key":"ctl","operator":"CONST","parameters":{"GV_CONST_VALUE":2.0}},{"key":"dst","operator":"OBJECT","object":"cube","inputs":[[700,1000]]}],"connections":[{"from":"ctl","out":"#0","to":"dst","in":"#0"}]})
         self.assertIn("list_xpresso_operators",tools)
+    def test_text_is_accepted_where_it_cannot_be_code(self):
+        """Color space and UV channel could not be set at all; text in other ports can be a script."""
+        class Port:
+            def __init__(self,name):self.name=name;self.value=None
+            def GetId(self):return self.name
+            def GetPortValue(self):return None
+            def SetPortValue(self,v):self.value=v
+        maxon=types.ModuleType("maxon");maxon.Url=type("Url",(),{});maxon.Color=type("Color",(),{})
+        with mock.patch.dict(sys.modules,maxon=maxon):
+            for name,value,want in (("colorspace","raw","RS_INPUT_COLORSPACE_RAW"),("colorspace","ACEScg","ACEScg"),("com.redshift3d.redshift4c4d.nodes.core.texturesampler.tspace_id","Label","Label"),("com.redshift3d.redshift4c4d.nodes.core.maxonnoise.coord_attribute","","")):
+                port=Port(name);self.p.set_port(port,value);self.assertEqual(port.value,want)
+            for name,value in (("code","float x;"),("tspace_id","a\nb"),("colorspace","x"*201)):
+                with self.assertRaises(ValueError):self.p.set_port(Port(name),value)
     def test_surface_validation(self):
         good=self.p.surface_values({"roughness":0.25,"metalness":0.9,"ior":1.45})
         self.assertEqual(good,{"roughness":0.25,"metalness":0.9,"ior":1.45})
