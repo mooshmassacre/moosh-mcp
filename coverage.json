@@ -92,6 +92,8 @@
     "get_graph_spaces": "node_graphs",
     "list_plugins": "system",
     "create_entity": "entities",
+    "create_fur": "bridge",
+    "create_studio": "bridge",
     "assign_material": "bridge",
     "apply_edits": "bridge",
     "set_transform": "transforms",

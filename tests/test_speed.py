@@ -20,7 +20,7 @@ class Catalog(unittest.TestCase):
         self.assertIn("request_id",server.server.instructions)
     def test_the_list_is_smaller(self):
         size=len(json.dumps([{k:t[k] for k in ("name","title","description","inputSchema")} for t in server.CAT],separators=(",",":")))
-        self.assertLess(size,54000)
+        self.assertLess(size,58000)   # 60,564 before, now with two more tools
 
 class Port:
     def __init__(self,name,children=()):

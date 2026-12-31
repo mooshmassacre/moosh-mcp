@@ -9,7 +9,7 @@ A local Model Context Protocol (MCP) bridge for **Cinema 4D 2027**, connecting C
   <a href="https://github.com/mooshmassacre/moosh-mcp/actions/workflows/tests.yml"><img alt="CI tests" src="https://github.com/mooshmassacre/moosh-mcp/actions/workflows/tests.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/mooshmassacre/moosh-mcp?style=flat"></a>
   <a href="#install"><img alt="Cinema 4D 2027" src="https://img.shields.io/badge/Cinema%204D-2027-1574BE?style=flat"></a>
-  <a href="plugin/Moosh%20MCP/tools.json"><img alt="84 MCP tools" src="https://img.shields.io/badge/MCP-84%20tools-166D79?style=flat"></a>
+  <a href="plugin/Moosh%20MCP/tools.json"><img alt="86 MCP tools" src="https://img.shields.io/badge/MCP-86%20tools-166D79?style=flat"></a>
   <a href="docs/REFERENCE.md"><img alt="Documentation" src="https://img.shields.io/badge/docs-reference-525252?style=flat"></a>
   <a href="docs/ROADMAP.md"><img alt="Roadmap" src="https://img.shields.io/badge/roadmap-planned-E3A54B?style=flat"></a>
   <a href="https://github.com/mooshmassacre/moosh-mcp/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/mooshmassacre/moosh-mcp?style=flat&amp;logo=github"></a>
@@ -35,9 +35,9 @@ Moosh MCP is an independent bridge that expands the native Maxon MCP tool surfac
 
 | Workflow | Moosh MCP |
 | --- | --- |
-| Extended tool surface | 84 tools, including 16 additional tool names beyond the 68-name native inventory reviewed for this release |
+| Extended tool surface | 86 tools, including 18 additional tool names beyond the 68-name native inventory reviewed for this release |
 | Production visibility | Live jobs, request IDs, progress, cancellation, render observation and copyable, color-coded logs |
-| Scene workflow | Scene summaries, texture checks, material inspection, easing-based animation and undoable batches |
+| Scene workflow | Scene summaries, texture checks, material inspection, easing-based animation, undoable batches, fur, and a studio with backdrop, lights and camera |
 | Pipeline controls | Renderer discovery, export, XPresso operator discovery and safe local asset publishing |
 | Local management | Native panel, access profiles, session-scoped permissions, client setup and verified updates |
 
@@ -107,7 +107,7 @@ Read the [technical reference](docs/REFERENCE.md) for profiles, job progress, ro
 .venv/bin/python tests/smoke.py
 ```
 
-The 0.12.0 release passed all 18 offline suites on macOS, Windows and Linux. Opening a closed Cinema 4D, automatic start, undo, transform sampling, viewport capture, colors, draft and clay renders were checked live in Cinema 4D 2027 on Apple Silicon with 0.11.0 or earlier; saving and the larger batches of 0.12.0 were checked there without a window. The restart questions, forcing a real frozen Cinema 4D to restart, the full live self-test, Windows and Octane rendering remain pending; see the [validation checklist](docs/VALIDATION.md). Exact viewport pixels and Picture Viewer history are not exposed by the public Python SDK. Register official plugin IDs before redistribution.
+The 0.12.0 release passed all 19 offline suites on macOS, Windows and Linux. Opening a closed Cinema 4D, automatic start, undo, transform sampling, viewport capture, colors, draft and clay renders were checked live in Cinema 4D 2027 on Apple Silicon with 0.11.0 or earlier; saving, the larger batches, fur and studio of 0.12.0 were checked there without a window. The restart questions, forcing a real frozen Cinema 4D to restart, the full live self-test, Windows and Octane rendering remain pending; see the [validation checklist](docs/VALIDATION.md). Exact viewport pixels and Picture Viewer history are not exposed by the public Python SDK. Register official plugin IDs before redistribution.
 
 ## Roadmap
 

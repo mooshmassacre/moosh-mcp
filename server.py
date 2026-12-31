@@ -1,5 +1,5 @@
 """stdio MCP adapter: forwards tool calls to the bridge plugin inside Cinema 4D."""
-import asyncio, base64, hashlib, json, os, sys, time, uuid
+import asyncio, base64, difflib, hashlib, json, os, sys, time, uuid
 from pathlib import Path
 from urllib.request import ProxyHandler, Request, build_opener
 from urllib.error import HTTPError, URLError
@@ -28,6 +28,7 @@ def activate_runtime():
 
 if __name__=="__main__":activate_runtime()
 
+import jsonschema
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp import types
@@ -198,8 +199,30 @@ async def finish_picture(job,report):
     info,image=await asyncio.to_thread(load_image,{"job_id":result["job_id"]})
     return {**result,"shown_size":[info["width"],info["height"]]},[image]
 
-@server.call_tool()
-async def call_tool(name,arguments):return await run_tool(name,arguments)
+def field_problem(schema,value):
+    """Unknown and missing fields in one message that names the field that was probably meant, or None."""
+    props=schema.get("properties",{});missing=[k for k in schema.get("required",[]) if k not in value]
+    unknown=[k for k in value if k not in props] if schema.get("additionalProperties") is False else []
+    if not missing and not unknown:return None
+    problem="; ".join(([f"unknown field {', '.join(unknown)}"] if unknown else [])+([f"missing {', '.join(missing)}"] if missing else []))
+    if not unknown:return problem
+    free=[k for k in props if k not in value and k!="request_id"];meant=[]
+    for k in unknown:
+        close=[f for f in free if f in k.split("_") or k in f.split("_")] or difflib.get_close_matches(k,free,1,0.7) or (missing if len(missing)==1 and len(unknown)==1 else [])
+        if close and close[0] not in meant:meant.append(close[0])
+    return problem+(f". Did you mean {', '.join(meant)}?" if meant else f". Accepted: {', '.join(sorted(k for k in props if k!='request_id'))}")
+def check_arguments(schema,args):
+    """Wrong arguments are answered here, before Cinema 4D is opened or asked."""
+    problem=field_problem(schema,args)
+    if problem:raise ValueError("arguments: "+problem)
+    error=jsonschema.exceptions.best_match(jsonschema.Draft202012Validator(schema).iter_errors(args))
+    if error:raise ValueError(f"arguments{error.json_path[1:]}: {error.message}")
+
+@server.call_tool(validate_input=False)
+async def call_tool(name,arguments):
+    tool=next((t for t in CAT if t["name"]==name),None)
+    if tool:check_arguments(tool["inputSchema"],arguments or {})
+    return await run_tool(name,arguments)
 async def run_tool(name,arguments):
     remember_client()
     args=dict(arguments or {});report=reporter();images=[]

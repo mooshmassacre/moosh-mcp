@@ -1,6 +1,6 @@
 """Independent Cinema 4D Python SDK bridge. Local, opt-in, no native modifications."""
 import c4d
-import collections, hashlib, json, os, re, shutil, sys, time, uuid, queue, threading, secrets, hmac, math
+import collections, difflib, hashlib, json, os, re, shutil, sys, time, uuid, queue, threading, secrets, hmac, math
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -477,7 +477,23 @@ def xform(obj,space="local"):
     if space=="global":return world_matrix_values(obj.GetMg())
     return {"position":json_value(obj.GetRelPos()),"rotation":json_value(obj.GetRelRot()),"scale":json_value(obj.GetRelScale())}
 
+def look_rotation(origin,target):
+    """HPB rotation whose Z axis points from origin to target; cameras and lights look along Z."""
+    x,y,z=(b-a for a,b in zip(origin,target))
+    if x*x+y*y+z*z<1e-12:raise ValueError("look_at is at the same place as the object")
+    flat=math.hypot(x,z)
+    return (-math.atan2(x,z) if flat>1e-9 else 0.0,math.atan2(y,flat),0.0)
+def aim(obj,target):
+    """Turn an object that is already in the scene towards a world point or another object."""
+    if isinstance(target,str):
+        other=obj_only(target);point=other.GetMg()*other.GetMp()
+    else:point=vector(target)
+    m=obj.GetMg();lengths=[v.GetLength() for v in (m.v1,m.v2,m.v3)];off=m.off
+    m=c4d.utils.HPBToMatrix(c4d.Vector(*look_rotation((off.x,off.y,off.z),(point.x,point.y,point.z))))
+    m.v1*=lengths[0];m.v2*=lengths[1];m.v3*=lengths[2];m.off=off;obj.SetMg(m)
+
 def set_xform(obj,p):
+    if "look_at" in p and "rotation" in p:raise ValueError("Give either look_at or rotation")
     vals={k:vector(p[k]) for k in ("position","rotation","scale") if k in p}
     if p.get("space","local")=="global":
         m=obj.GetMg()
@@ -586,6 +602,18 @@ def change(doc,obj,fn):
 
 # ---- Argument validation (nested batch calls never pass through the MCP SDK's own check) ----
 TYPES={"string":str,"object":dict,"array":list,"boolean":bool,"null":type(None)}
+def field_problem(schema,value):
+    """Unknown and missing fields in one message that names the field that was probably meant, or None."""
+    props=schema.get("properties",{});missing=[k for k in schema.get("required",[]) if k not in value]
+    unknown=[k for k in value if k not in props] if schema.get("additionalProperties") is False else []
+    if not missing and not unknown:return None
+    problem="; ".join(([f"unknown field {', '.join(unknown)}"] if unknown else [])+([f"missing {', '.join(missing)}"] if missing else []))
+    if not unknown:return problem
+    free=[k for k in props if k not in value and k!="request_id"];meant=[]
+    for k in unknown:
+        close=[f for f in free if f in k.split("_") or k in f.split("_")] or difflib.get_close_matches(k,free,1,0.7) or (missing if len(missing)==1 and len(unknown)==1 else [])
+        if close and close[0] not in meant:meant.append(close[0])
+    return problem+(f". Did you mean {', '.join(meant)}?" if meant else f". Accepted: {', '.join(sorted(k for k in props if k!='request_id'))}")
 def validate(schema,value,path="arguments"):
     if "anyOf" in schema:
         for option in schema["anyOf"]:
@@ -596,7 +624,7 @@ def validate(schema,value,path="arguments"):
     if t in ("integer","number"):
         if isinstance(value,bool) or not isinstance(value,int if t=="integer" else (int,float)):raise ValueError(f"{path}: expected {t}")
         if isinstance(value,float) and not math.isfinite(value):raise ValueError(f"{path}: expected a finite number")
-        if value<schema.get("minimum",value) or value>schema.get("maximum",value):raise ValueError(f"{path}: out of range")
+        if value<schema.get("minimum",value) or value>schema.get("maximum",value) or value<=schema.get("exclusiveMinimum",value-1):raise ValueError(f"{path}: out of range")
     elif t and not isinstance(value,TYPES[t]):raise ValueError(f"{path}: expected {t}")
     if "enum" in schema and value not in schema["enum"]:raise ValueError(f"{path}: expected one of {', '.join(map(str,schema['enum']))}")
     if "const" in schema and value is not schema["const"]:raise ValueError(f"{path}: must be {schema['const']}")
@@ -607,15 +635,14 @@ def validate(schema,value,path="arguments"):
             for i,x in enumerate(value):validate(schema["items"],x,f"{path}[{i}]")
     if t=="object" and "properties" in schema:
         props=schema["properties"]
-        for k in schema.get("required",[]):
-            if k not in value:raise ValueError(f"{path}: missing {k}")
+        problem=field_problem(schema,value)
+        if problem:raise ValueError(f"{path}: {problem}")
         for k,x in value.items():
             if k in props:validate(props[k],x,f"{path}.{k}")
-            elif schema.get("additionalProperties") is False:raise ValueError(f"{path}: unknown field {k}")
 
 # ---- Atomic edit batches ----
 # Only edits that go through change(), so every one of them can be rolled back.
-BATCH_EDITS={"create_entity","set_transform","set_parameters","clone_entity","move_in_hierarchy","create_layer","set_entity_layer","set_layer_flags","set_keyframe","animate_parameter","remove_keyframe","remove_animation_track","add_user_data","remove_user_data","set_mesh","set_mesh_selection","set_material_surface","assign_material","create_render_data","apply_xpresso_graph","remove_entity","send_modeling_command","apply_node_material_graph","set_graph_port","remove_graph_node"}
+BATCH_EDITS={"create_entity","set_transform","set_parameters","clone_entity","move_in_hierarchy","create_layer","set_entity_layer","set_layer_flags","set_keyframe","animate_parameter","remove_keyframe","remove_animation_track","add_user_data","remove_user_data","set_mesh","set_mesh_selection","set_material_surface","assign_material","create_render_data","apply_xpresso_graph","remove_entity","send_modeling_command","apply_node_material_graph","set_graph_port","remove_graph_node","create_fur","create_studio"}
 REFERENCE=re.compile(r"\$(\d+)((?:\.\w+)+)")
 def resolve_refs(value,results):
     """Replace "$0.id" with field id of the first call's result."""
@@ -712,8 +739,9 @@ KINDS={
  "cloner":"Omgcloner","matrix":"Omgmatrix","fracture":"Omgfracture","voronoi_fracture":"Omgvoronoifracture","tracer":"Omgtracer",
  "effector_plain":"Omgplain","effector_random":"Omgrandom","effector_step":"Omgstep","effector_shader":"Omgshader","effector_delay":"Omgdelay","effector_target":"Omgeffectortarget","effector_time":"Omgtime","effector_sound":"Omgsound","effector_formula":"Omgformula","effector_spline":"Omgspline",
  "camera":"Ocamera","light":"Olight","floor":"Ofloor","sky":"Osky","background":"Obackground","environment":"Oenvironment",
- "redshift_light":"Orslight","redshift_camera":"Orscamera","redshift_sun_sky":"Orssky","redshift_environment":"Orsenvironment","redshift_proxy":"Orsproxy","redshift_volume":"Orsvolume",
+ "redshift_light":"Orslight","redshift_camera":"Orscamera","redshift_sun_sky":"Orssky","redshift_environment":"Orsenvironment","redshift_proxy":"Orsproxy","redshift_volume":"Orsvolume","redshift_fur":"Orsfur",
 }
+KIND_IDS={"redshift_fur":1070146}   # no constant in the SDK
 SPLINE_TYPES={"linear":"SPLINETYPE_LINEAR","cubic":"SPLINETYPE_CUBIC","akima":"SPLINETYPE_AKIMA","bspline":"SPLINETYPE_BSPLINE","bezier":"SPLINETYPE_BEZIER"}
 SCRIPT_TYPES={getattr(c4d,n,None) for n in ("Opython","Omgpython","Omgcoffee","Tpython","Fpython","Opythonfield","Xpython","ID_OPERATOR_PYTHON")}|{440000277,440000051}
 def is_scripted(obj):
@@ -734,9 +762,11 @@ def new_object(p):
         pid=p["type_id"]
         if pid in SCRIPT_TYPES and not persistent_python_enabled():raise PermissionError("Python-bearing entities require explicit persistent Python permission in the panel")
         plugin_kind={"tag":"TAG","shader":"SHADER","video_post":"VIDEOPOST","material":"MATERIAL"}[kind]
-        if c4d.plugins.FindPlugin(pid,getattr(c4d,"PLUGINTYPE_"+plugin_kind)) is None:raise ValueError(f"{kind} plugin {pid} is unavailable")
+        # Built-in tags such as Phong are only found without a plugin type.
+        if c4d.plugins.FindPlugin(pid,getattr(c4d,"PLUGINTYPE_"+plugin_kind)) is None and (kind!="tag" or c4d.plugins.FindPlugin(pid) is None):raise ValueError(f"{kind} plugin {pid} is unavailable")
         ctor={"tag":c4d.BaseTag,"shader":c4d.BaseShader,"video_post":c4d.documents.BaseVideoPost,"material":c4d.BaseMaterial}[kind]
-        entity=ctor(pid)
+        try:entity=ctor(pid)
+        except BaseException as e:raise ValueError(f"{pid} is not a {kind} type: {e}")
         if entity is None or (is_scripted(entity) and not may_edit_script_entity(entity)):raise PermissionError("Unsupported or Python-bearing entity; persistent Python requires local approval")
         return entity
     if (kind is None)==("type_id" not in p):raise ValueError("Give either named kind or type_id")
@@ -758,7 +788,7 @@ def new_object(p):
             for i,tangent in enumerate(p["tangents"]):sp.SetTangent(i,vector(tangent["left"]),vector(tangent["right"]))
         sp.Message(c4d.MSG_UPDATE)
         return sp
-    type_id=p["type_id"] if kind is None else getattr(c4d,KINDS[kind],None)
+    type_id=p["type_id"] if kind is None else KIND_IDS.get(kind) or getattr(c4d,KINDS[kind],None)
     if type_id is None:raise ValueError(f"{kind} does not exist in this Cinema 4D version")
     if type_id in SCRIPT_TYPES and not persistent_python_enabled():raise PermissionError("Python-bearing objects require explicit persistent Python permission in the panel")
     if c4d.plugins.FindPlugin(type_id,c4d.PLUGINTYPE_OBJECT) is None:raise ValueError(f"{kind or type_id} is not available; its plugin may not be installed")
@@ -982,11 +1012,110 @@ def mesh_edge_map(polygons):
             edges[idx]["indices"].append(i*4+side)
     return edges
 
-def topology_safe(obj):
-    # Index-dependent tags, vertex maps, weights, UVs and selection tags
-    # would require a geometric remap; only allow invariant simple tags.
-    allowed={getattr(c4d,n,None) for n in ("Tphong","Ttexture","Tdisplay","Tcompositing","Tprotection")}
-    return all(t.GetType() in allowed for t in obj.GetTags())
+def relax(points,faces,passes,chosen=None):
+    """Even out bumps without shrinking (Taubin smoothing). Open borders stay in place. Points are (x,y,z)."""
+    near=[set() for _ in points];uses=collections.Counter()
+    for f in faces:
+        ring=f[:3] if len(f)==4 and f[2]==f[3] else f
+        for a,b in zip(ring,(*ring[1:],ring[0])):near[a].add(b);near[b].add(a);uses[(a,b) if a<b else (b,a)]+=1
+    border={i for edge,n in uses.items() if n==1 for i in edge}
+    move=[(i,tuple(near[i]),1.0/len(near[i])) for i in (range(len(points)) if chosen is None else sorted(chosen)) if near[i] and i not in border]
+    pts=[tuple(p) for p in points]
+    for _ in range(passes):
+        for k in (0.55,-0.57):
+            new=list(pts)
+            for i,ring,w in move:
+                x=y=z=0.0
+                for j in ring:q=pts[j];x+=q[0];y+=q[1];z+=q[2]
+                p=pts[i];new[i]=(p[0]+k*(x*w-p[0]),p[1]+k*(y*w-p[1]),p[2]+k*(z*w-p[2]))
+            pts=new
+    return pts
+def mesh_pieces(faces):
+    """Face indices of each separate part of a mesh."""
+    up={}
+    def root(a):
+        while up.setdefault(a,a)!=a:up[a]=up[up[a]];a=up[a]
+        return a
+    for f in faces:
+        first=root(f[0])
+        for i in f[1:]:up[root(i)]=first
+    out={}
+    for n,f in enumerate(faces):out.setdefault(root(f[0]),[]).append(n)
+    return list(out.values())
+
+def shape_test(where,inside=None):
+    """Test for a point and its normal in world space; all given conditions must hold."""
+    if not {"inside","sphere","box","facing"}&set(where):raise ValueError("where needs inside, sphere, box or facing")
+    sphere,box,facing=where.get("sphere"),where.get("box"),where.get("facing")
+    if facing:
+        size=math.sqrt(sum(v*v for v in facing["direction"]))
+        if not size:raise ValueError("facing needs a direction that is not zero")
+        way=[v/size for v in facing["direction"]];limit=math.cos(facing.get("angle",math.pi/4))
+    def test(point,normal):
+        if facing and normal is None:raise ValueError("facing works on polygons only")
+        ok=(not sphere or sum((a-b)**2 for a,b in zip(point,sphere["center"]))<=sphere["radius"]**2) and \
+           (not box or all(a<=v<=b for a,v,b in zip(box["min"],point,box["max"]))) and \
+           (not facing or sum(a*b for a,b in zip(normal,way))>=limit) and (inside is None or inside(point))
+        return ok!=bool(where.get("invert"))
+    return test
+
+RAYS=((0.31,0.9,0.3),(-0.8,0.21,0.56),(0.12,-0.37,-0.92))
+def solid_test(doc,ids,margin=0.0):
+    """Test whether a world point is inside any of these closed objects, each part grown by margin."""
+    parts=[]
+    for key in ids:
+        mesh=joined_mesh(doc,obj_only(key));m=mesh.GetMg();pts=[m*q for q in mesh.GetAllPoints()];polys=mesh.GetAllPolygons()
+        for piece in mesh_pieces([(f.a,f.b,f.c,f.d) for f in polys]):
+            index={};faces=[]
+            for n in piece:faces.append([index.setdefault(i,len(index)) for i in (polys[n].a,polys[n].b,polys[n].c,polys[n].d)])
+            part=c4d.PolygonObject(len(index),len(faces));part.SetAllPoints([pts[i] for i in index])
+            for n,f in enumerate(faces):part.SetPolygon(n,c4d.CPolygon(*f))
+            part.Message(c4d.MSG_UPDATE);ray=c4d.utils.GeRayCollider()
+            if not ray.Init(part,True):raise RuntimeError("Cinema 4D could not test the inside of "+obj_only(key).GetName())
+            c,r=part.GetMp(),part.GetRad();parts.append((ray,part,(c.x,c.y,c.z),(r.x,r.y,r.z)))
+    rays=[c4d.Vector(*d).GetNormalized() for d in RAYS]
+    def inside(point):
+        for ray,_,c,r in parts:
+            if any(abs(v-a)>b+margin for v,a,b in zip(point,c,r)):continue
+            q=c4d.Vector(*(a+(v-a)*(b/(b+margin) if margin else 1.0) for v,a,b in zip(point,c,r)));votes=0
+            for d in rays:
+                ray.Intersect(q,d,4*sum(r)+1);votes+=ray.GetIntersectionCount()%2
+            if votes>1:return True
+        return False
+    return inside
+def joined_mesh(doc,obj):
+    """A temporary mesh of an object, with its children unless it is a mesh itself. Not part of the scene."""
+    if isinstance(obj,c4d.PolygonObject):
+        mesh=obj.GetClone(c4d.COPYFLAGS_NO_HIERARCHY);mesh.SetMg(obj.GetMg());return mesh
+    result=c4d.utils.SendModelingCommand(command=c4d.MCOMMAND_JOIN,list=[obj],mode=c4d.MODELINGCOMMANDMODE_ALL,bc=c4d.BaseContainer(),doc=doc)
+    mesh=result[0] if isinstance(result,list) and result else None
+    for item in result if isinstance(result,list) else []:
+        if item.GetDocument() is not None:
+            m=item.GetMg();item.Remove();item.SetMg(m)
+    if not isinstance(mesh,c4d.PolygonObject) or not mesh.GetPolygonCount():raise ValueError(obj.GetName()+" has no surface")
+    return mesh
+def world_faces(obj):
+    """Center and normal of each polygon, and the points, in world space."""
+    m=obj.GetMg();pts=[m*q for q in obj.GetAllPoints()];out=[]
+    for f in obj.GetAllPolygons():
+        a,b,c,d=(pts[i] for i in (f.a,f.b,f.c,f.d));n=(c-a).Cross(d-b if f.c!=f.d else c-b).GetNormalized()
+        q=(a+b+c+d)*0.25 if f.c!=f.d else (a+b+c)*(1/3);out.append(((q.x,q.y,q.z),(n.x,n.y,n.z)))
+    return out,[(q.x,q.y,q.z) for q in pts]
+def shape_indices(doc,obj,kind,where):
+    test=shape_test(where,solid_test(doc,[where["inside"]]) if "inside" in where else None);faces,pts=world_faces(obj)
+    if kind=="polygons":return [i for i,(q,n) in enumerate(faces) if test(q,n)]
+    hit=[test(q,None) for q in pts]
+    if kind=="points":return [i for i,ok in enumerate(hit) if ok]
+    return [i for i,edge in enumerate(mesh_edge_map(obj.GetAllPolygons())) if all(hit[v] for v in edge["vertices"])]
+
+def neutral_tags():
+    # UVs, weights, vertex maps and selection tags would need a geometric remap.
+    # Tpoint and Tpolygon are the mesh itself; Cinema 4D 2027 lists them as tags.
+    return {getattr(c4d,n,None) for n in ("Tpoint","Tpolygon","Tphong","Ttexture","Tdisplay","Tcompositing","Tprotection")}
+def topology_tags(obj):
+    """Names of the tags that depend on the point and polygon order."""
+    return [t.GetName() or t.GetTypeName() for t in obj.GetTags() if t.GetType() not in neutral_tags()]
+def topology_safe(obj):return not topology_tags(obj)
 
 def model_settings(command,p):
     """Command ID, settings and the component kind the command insists on, if any."""
@@ -1056,10 +1185,21 @@ def model_edit(doc,obj,command,p):
     scope=p.get("selection","all")
     if command in ("split","disconnect","delete","melt") and scope=="all":raise ValueError(f"{command} works on a component selection; use set_mesh_selection and pass selection")
     if command=="melt" and scope=="polygons" or command in ("split","disconnect") and scope!="polygons":raise ValueError(f"{command} does not support selection {scope}")
-    cid,bc,needs=model_settings(command,p)
+    if command=="relax":
+        if scope not in ("all","points"):raise ValueError("relax works on all or on selected points")
+        if obj.GetPointCount()*p.get("passes",10)>1500000:raise ValueError("Too many points for that many passes; use fewer passes")
+        cid=bc=needs=None
+    else:cid,bc,needs=model_settings(command,p)
     if command=="bevel" and scope=="all":needs="edges"
     if needs and scope not in ("all",needs) :raise ValueError(f"{command} works on {needs}")
     if scope!="all" and getattr(obj,SELECTIONS[scope])().GetCount()==0:raise ValueError(f"No {scope} are selected; use set_mesh_selection first")
+    if command=="relax":
+        def smooth():
+            chosen=[i for i,on in enumerate(obj.GetPointS().GetAll(obj.GetPointCount())) if on] if scope=="points" else None
+            pts=relax([(q.x,q.y,q.z) for q in obj.GetAllPoints()],[(f.a,f.b,f.c,f.d) for f in obj.GetAllPolygons()],p.get("passes",10),chosen)
+            obj.SetAllPoints([c4d.Vector(*q) for q in pts]);obj.Message(c4d.MSG_UPDATE)
+            return {**meta(obj,kind="object"),"points":len(pts),"passes":p.get("passes",10)}
+        return change(doc,obj,smooth)
     def run():
         kept=None;before=(obj.GetPointCount(),obj.GetPolygonCount())
         if scope=="all" and needs:   # these tools only see selected components
@@ -1083,6 +1223,126 @@ def model_edit(doc,obj,command,p):
             out["created"]=[meta(item,kind="object") for item in result]
         return out
     return change(doc,obj,run)
+
+# ---- Fur and studio: ready setups, in proportion to the subject ----
+# Lengths and thickness are fractions of the size; density is strands per unit of area at size 1.
+FUR_STYLES={"short":(0.02,0.00045,400000.0,0.3),"plush":(0.05,0.00058,177000.0,0.8),"long":(0.13,0.0006,140000.0,1.0)}
+def fur_settings(size,p):
+    length,thickness,density,bend=FUR_STYLES[p.get("style","plush")]
+    return {"length":p.get("length",length*size),"thickness":p.get("thickness",thickness*size),"density":density/size**2*p.get("density",1.0),"bend":bend,"curl":p.get("curl",0.25)}
+def setup_color(v):
+    if isinstance(v,str) and not is_hex(v):raise ValueError(f"color {v} is not a color; use #RRGGBB")
+    return v
+def skin_levels(polygons,size,length):
+    """Subdivisions that make the polygons smaller than the fur is long, so that the edge around excluded parts is clean."""
+    levels=0
+    while polygons*4<=60000 and 1.7*size/math.sqrt(polygons)>0.4*length:polygons*=4;levels+=1
+    return levels
+def create_fur(doc,p):
+    """Runs inside a batch, so that it is one undo step and leaves nothing behind when it fails."""
+    if "color" in p:setup_color(p["color"])
+    source=obj_only(p["id"]);mesh=isinstance(source,c4d.PolygonObject);name=p.get("name","Fur");exclude=p.get("exclude",[])
+    if p.get("selected_only") and not mesh:raise ValueError("selected_only needs an editable polygon object")
+    skin=joined_mesh(doc,source);r=skin.GetRad();m=skin.GetMg();size=2*max(r.x*m.v1.GetLength(),r.y*m.v2.GetLength(),r.z*m.v3.GetLength())
+    if size<=0:raise ValueError(source.GetName()+" has no size")
+    look=fur_settings(size,p);surface=source;bare=0
+    if not mesh or exclude or p.get("selected_only"):
+        drop=set()
+        if p.get("selected_only"):drop={i for i,on in enumerate(source.GetPolygonS().GetAll(source.GetPolygonCount())) if not on}
+        elif exclude:
+            levels=skin_levels(skin.GetPolygonCount(),size,look["length"])
+            if levels:
+                bc=c4d.BaseContainer();bc[c4d.MDATA_SUBDIVIDE_SUB]=levels;place=skin.GetMg();doc.InsertObject(skin);skin.SetMg(place)
+                done=c4d.utils.SendModelingCommand(command=c4d.MCOMMAND_SUBDIVIDE,list=[skin],mode=c4d.MODELINGCOMMANDMODE_ALL,bc=bc,doc=doc);skin.Remove();skin.SetMg(place)
+                if not done:raise RuntimeError("Could not refine the skin")
+        if exclude:
+            inside=solid_test(doc,exclude,p.get("margin",0.15*look["length"]));drop|={i for i,(q,_) in enumerate(world_faces(skin)[0]) if inside(q)}
+        bare=len(drop)
+        if bare>=skin.GetPolygonCount():raise ValueError("No surface is left for the fur")
+        skin.SetName(name+" skin");matrix=skin.GetMg()
+        # Below a mesh it follows its movement; below a generator it would become an input of it.
+        doc.InsertObject(skin,source if mesh else source.GetUp(),None if mesh else source);skin.SetMg(matrix)
+        if drop:
+            chosen=skin.GetPolygonS();chosen.DeselectAll()
+            for i in drop:chosen.Select(i)
+            if not c4d.utils.SendModelingCommand(command=c4d.MCOMMAND_DELETE,list=[skin],mode=c4d.MODELINGCOMMANDMODE_POLYGONSELECTION,bc=c4d.BaseContainer(),doc=doc):raise RuntimeError("Could not cut the skin")
+        skin.SetEditorMode(c4d.MODE_OFF);skin.SetRenderMode(c4d.MODE_OFF);skin.Message(c4d.MSG_UPDATE);doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,skin);surface=skin
+    F="REDSHIFT_PROCFUR_"
+    fur=dispatch("create_entity",{"kind":"redshift_fur","name":name,"values":{F+"BASE_MESH":handle(surface),F+"LENGTH":look["length"],F+"RADIUS":look["thickness"],F+"DENSITY":look["density"],F+"BEND":look["bend"],F+"CURL":look["curl"],F+"TAPER":0.75,F+"LENGTH_VARIATION":0.35,F+"DIRECTION_VARIATION":0.35}})
+    out={"id":fur["id"],"name":fur["name"],"size":size,**look,"skin":handle(surface) if surface is not source else None,"polygons_without_fur":bare}
+    material=p.get("material")
+    if "color" in p:
+        if material:raise ValueError("Give either color or material")
+        v=p.get("color_variation",0.5)
+        plush=lambda n,**more:dispatch("apply_node_material_graph",{"engine":"redshift","name":n,**more})["id"]
+        material=plush(name+" plush",nodes=[{"key":"strand","asset_id":"com.redshift3d.redshift4c4d.nodes.core.hairrandomcolor"}],connections=[{"from":"strand","out":"out","to":"standardmaterial","in":"base_color"}],
+            values={"strand":{"color":p["color"],"hueamount":0.04*v,"satamount":0.24*v,"valamount":0.44*v},"standardmaterial":{"refl_roughness":0.45,"refl_weight":0.35}})
+        if not any(t.GetType()==c4d.Ttexture for t in source.GetTags()):
+            base=plush(name+" base",values={"standardmaterial":{"base_color":p["color"],"refl_roughness":0.8,"refl_weight":0.1}})
+            dispatch("assign_material",{"ids":[handle(source)],"material":base});out["base_material"]=base
+    if material:dispatch("assign_material",{"ids":[fur["id"]],"material":material});out["material"]=material
+    return out
+
+def world_bounds(objects):
+    """Lowest and highest corner of what these objects show, in world space."""
+    low,high=[math.inf]*3,[-math.inf]*3;skip={getattr(c4d,n,None) for n in ("Olight","Ocamera","Orslight","Orscamera","Osky","Ofloor","Orssky","Orsenvironment")}|{KIND_IDS["redshift_fur"]}
+    def visit(o):
+        r=o.GetRad()
+        if o.GetType() in skip:return
+        if (r.x or r.y or r.z) and o.GetRenderMode()!=c4d.MODE_OFF:
+            m,c=o.GetMg(),o.GetMp()
+            for x in (-r.x,r.x):
+                for y in (-r.y,r.y):
+                    for z in (-r.z,r.z):
+                        q=m*(c+c4d.Vector(x,y,z))
+                        for i,v in enumerate((q.x,q.y,q.z)):low[i]=min(low[i],v);high[i]=max(high[i],v)
+        if o.GetCache() is not None and o.GetType()!=c4d.Onull:return   # children of a generator are its input
+        for child in siblings(o.GetDown()):visit(child)
+    for o in objects:visit(o)
+    if low[0]>high[0]:raise ValueError("These objects have no visible size")
+    return low,high
+def studio_layout(size,height,aspect,exposure=0.0):
+    """Positions relative to the floor below the subject, seen from -Z. Area lights keep their exposure at any scale."""
+    target=(0.0,0.47*height,0.0);power=2.0**exposure
+    # Balanced in Redshift: a mid-gray subject stays mid-gray, on gray, dark and white backdrops.
+    lights=[{"name":n,"position":[x*size,y*size,z*size],"size":s*size,"intensity":i*power,"color":c,"target":list(t)} for n,x,y,z,s,i,c,t in (
+        ("Key light",-2.6,3.6,-3.6,2.4,32.0,"#FFFAF4",target),("Fill light",3.6,2.0,-3.2,3.0,6.0,"#F3F6FF",target),
+        ("Rim light",0.9,3.0,1.6,0.9,16.0,"#FFF1E6",target),("Backdrop light",0.0,3.9,0.6,2.2,5.0,"#FFFFFF",(0.0,1.6*size,3.6*size)))]
+    focal=70.0;half=math.atan(18.0/focal*min(1.0,1.0/aspect));distance=0.62*max(size,height)/math.sin(half)
+    curve=[(-5.0+0.7*i,0.0) for i in range(9)]+[(1.4+2.2*math.sin(t*math.pi/80),2.2-2.2*math.cos(t*math.pi/80)) for t in range(41)]+[(3.6,2.2+0.7*i) for i in range(1,9)]
+    return {"target":target,"lights":lights,"focal":focal,"distance":distance,"camera":(0.0,0.66*height,-distance),"backdrop":[(z*size,y*size) for z,y in curve],"half_width":10.0*size,"near":-1.2*distance}
+def create_studio(doc,p):
+    """Backdrop, four area lights and a camera around the subject. Runs inside a batch."""
+    if "color" in p:setup_color(p["color"])
+    subjects=[obj_only(i) for i in p["ids"]] if p.get("ids") else list(siblings(doc.GetFirstObject()))
+    low,high=world_bounds(subjects);size=max(b-a for a,b in zip(low,high));height=high[1]-low[1];rd=doc.GetActiveRenderData()
+    plan=studio_layout(size,height,rd[c4d.RDATA_XRES]/max(1,rd[c4d.RDATA_YRES]),p.get("exposure",0.0));make=lambda **a:dispatch("create_entity",a)["id"]
+    group=make(kind="null",name=p.get("name","Studio"),position=[(low[0]+high[0])/2,low[1],(low[2]+high[2])/2],rotation=[p.get("angle",0.0),0.0,0.0])
+    out={"id":group,"size":size,"lights":{}}
+    turned=lambda q,t:list(look_rotation(q,t))
+    L="REDSHIFT_LIGHT_PHYSICAL_"
+    for l in plan["lights"]:
+        out["lights"][l["name"]]=make(kind="redshift_light",name=l["name"],parent=group,position=l["position"],rotation=turned(l["position"],l["target"]),
+            values={"REDSHIFT_LIGHT_TYPE":3,L+"AREA_SIZEX":l["size"],L+"AREA_SIZEY":l["size"],L+"INTENSITY":l["intensity"],L+"COLOR":l["color"],L+"AREA_VISIBLE_IN_RENDER":False})
+    if p.get("backdrop",True):
+        loft=make(kind="loft",name="Backdrop",parent=group,values={"LOFTOBJECT_SUBX":200,"LOFTOBJECT_SUBY":2})
+        curve=[(min(plan["near"],plan["backdrop"][0][0]*2),0.0),*plan["backdrop"]]
+        for x in (-plan["half_width"],plan["half_width"]):make(kind="spline",name="Backdrop curve",parent=loft,points=[[x,y,z] for z,y in curve])
+        paint=dispatch("apply_node_material_graph",{"engine":"redshift","name":"Backdrop","values":{"standardmaterial":{"base_color":p.get("color","#A5A29E"),"refl_roughness":0.6,"refl_weight":0.25}}})["id"]
+        dispatch("assign_material",{"ids":[loft],"material":paint});out.update(backdrop=loft,backdrop_material=paint)
+    if p.get("camera",True):
+        at=list(plan["camera"]);out["camera"]=make(kind="redshift_camera",name="Studio camera",parent=group,position=at,rotation=turned(at,plan["target"]),values={"RSCAMERAOBJECT_FOCAL_LENGTH":plan["focal"]})
+    if render_engine(rd)!="redshift":out["note"]="These lights need Redshift; set render_engine to redshift with set_document_settings"
+    return out
+def ready_setup(name,p):
+    """One undo step, and nothing left behind when a part of the setup fails."""
+    build={"create_fur":create_fur,"create_studio":create_studio}[name]
+    doc=c4d.documents.GetActiveDocument()
+    if BATCHING:return build(doc,p)
+    out=apply_edits([{"name":name,"arguments":p}])["results"][0]
+    view=doc.GetActiveBaseDraw() if out.get("camera") else None
+    if view is not None:view.SetSceneCamera(obj_only(out["camera"]));out["camera_active"]=True;c4d.EventAdd()   # not an edit, so undo still works
+    return out
 
 # ---- 3D file formats ----
 IMPORTS=(".c4d",".fbx",".obj",".abc",".usd",".usda",".usdc",".usdz",".gltf",".glb",".stl")
@@ -2875,8 +3135,10 @@ def dispatch(name,p):
         if not any(k in p for k in ("width","height","render_engine")):LAST_UNDO=None
         return result
     if name=="apply_node_material_graph":return apply_material_graph(doc,p)
+    if name in ("create_fur","create_studio"):return ready_setup(name,p)
     if name=="create_entity":
         kind=p.get("kind")
+        if "look_at" in p and "rotation" in p:raise ValueError("Give either look_at or rotation")
         parent=resolve(p["parent"]) if p.get("parent") else None
         entity=new_object(p);entity.SetName(p["name"][:128])
         if kind=="tag":
@@ -2899,7 +3161,11 @@ def dispatch(name,p):
             elif kind=="tag":parent.InsertTag(entity)
             elif kind=="shader":parent.InsertShader(entity)
             elif kind=="video_post":parent.InsertVideoPost(entity)
-            else:doc.InsertObject(entity,parent)
+            else:
+                doc.InsertObject(entity,parent)
+                if "look_at" in p:
+                    try:aim(entity,p["look_at"])
+                    except Exception:entity.Remove();raise
             doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,entity)
             out=meta(entity,parent,0,kind)
             if p.get("values"):
@@ -3125,7 +3391,8 @@ def dispatch(name,p):
         topology_changed=len(vs)!=obj.GetPointCount() or faces!=current
         if topology_changed:
             if not p.get("topology_confirm"):raise ValueError("Set topology_confirm=true to replace mesh topology")
-            if not topology_safe(obj):raise ValueError("Mesh has tags which may contain topology-dependent data")
+            blocked=topology_tags(obj)
+            if blocked:raise ValueError("Mesh has tags which may contain topology-dependent data: "+", ".join(blocked)+". Remove them with remove_entity first if they are not needed")
         def write_mesh():
             if topology_changed:
                 if not obj.ResizeObject(len(vs),len(faces)):raise RuntimeError("Mesh allocation failed")
@@ -3137,6 +3404,8 @@ def dispatch(name,p):
     if name=="set_mesh_selection":
         if not isinstance(obj,c4d.PolygonObject):raise ValueError("Expected editable polygon object")
         kind=p["kind"];sel=getattr(obj,SELECTIONS[kind])()
+        if ("indices" in p)==("where" in p):raise ValueError("Give either indices or where")
+        if "where" in p:p={**p,"indices":shape_indices(doc,obj,kind,p["where"]),"edge_index_space":"unique"}
         ix=p["indices"]
         if kind=="edges":
             edges=mesh_edge_map(obj.GetAllPolygons())
@@ -3198,7 +3467,7 @@ def dispatch(name,p):
         def remove():
             doc.AddUndo(c4d.UNDOTYPE_DELETEOBJ,obj);obj.Remove();HANDLE_MAP.pop(p["id"],None);HANDLE_DOC.pop(p["id"],None);return {"removed":True}
         return change(doc,None,remove)
-    if name=="set_transform":return change(doc,obj,lambda:(set_xform(obj_only(p["id"]),p),xform(obj,p.get("space","local")))[1])
+    if name=="set_transform":return change(doc,obj,lambda:(set_xform(obj_only(p["id"]),p),aim(obj_only(p["id"]),p["look_at"]) if "look_at" in p else None,xform(obj,p.get("space","local")))[2])
     if name=="set_parameters":
         def edit():
             if "name" in p:obj.SetName(p["name"][:128])
