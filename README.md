@@ -28,7 +28,7 @@ Browse the [tool catalog](plugin/Moosh%20MCP/tools.json) or [technical reference
 
 ## Why Moosh MCP?
 
-Moosh MCP runs independently of the built-in Maxon adapter. It began as a practical alternative when that adapter did not initialize on a tested Cinema 4D 2027 installation, and adds workflow features around the original tool surface.
+Moosh MCP is an independent bridge that expands the native Maxon MCP tool surface with 15 additional tools in the reviewed Cinema 4D 2027 inventory, alongside production-focused controls for scene workflows, rendering, and job management.
 
 | Workflow | Moosh MCP |
 | --- | --- |
