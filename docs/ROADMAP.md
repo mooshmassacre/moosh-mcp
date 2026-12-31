@@ -8,8 +8,8 @@ This is a direction, not a promise of dates. Items marked **prototype first** de
 
 Small tools that most of the ideas below need.
 
-- [ ] **Color you can trust:** accept hex and sRGB colors, convert them for the renderer, and read or set the view transform (ACES or neutral).
-- [ ] **Draft and clay renders:** one quality setting for Redshift (samples, denoise, global illumination), and a gray mode that shows only the form.
+- [x] **Color you can trust:** accept hex and sRGB colors, convert them for the renderer, and read or set the view transform (ACES or neutral).
+- [x] **Draft and clay renders:** one quality setting for Redshift (samples, denoise, global illumination), and a gray mode that shows only the form.
 - [ ] **Edit many at once:** change several materials, lights or parameters by name in one undo step.
 - [ ] **Building helpers:** a plate with holes, a tube along a path, a lathe profile, SVG import with holes, text on a curved surface, child order and local position on creation, and name suggestions for unknown parameters.
 

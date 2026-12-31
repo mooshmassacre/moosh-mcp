@@ -48,7 +48,7 @@
   {
     "name": "get_document_settings",
     "title": "Get Document Settings",
-    "description": "Read the active document timeline, fps and render dimensions.",
+    "description": "Read the active document timeline, fps, render dimensions and color management.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -872,7 +872,7 @@
   {
     "name": "set_parameters",
     "title": "Set Parameters",
-    "description": "Rename an entity and/or set parameters. Keys are symbols (PRIM_CUBE_LEN), numeric IDs or \"ID,ID\". Values: number, boolean, text, [x,y,z] for vectors and colors, option number or symbol for menus, entity handle for links, list of handles for object lists such as ID_MG_MOTIONGENERATOR_EFFECTORLIST, {\"frame\":n} for times. Font parameters accept the installed font display or PostScript name. Angles are radians, percentages fractions. Returns the values read back. Python-bearing entities require a separate manual local session approval; other code-bearing types remain refused.",
+    "description": "Rename an entity and/or set parameters. Keys are symbols (PRIM_CUBE_LEN), numeric IDs or \"ID,ID\". Values: number, boolean, text, [x,y,z] for vectors, \"#RRGGBB\" for colors (converted to the render space; \"screen:#RRGGBB\" for emission that must appear as exactly that color; [r,g,b] is raw render-space), option number or symbol for menus, entity handle for links, list of handles for object lists such as ID_MG_MOTIONGENERATOR_EFFECTORLIST, {\"frame\":n} for times. Font parameters accept the installed font display or PostScript name. Angles are radians, percentages fractions. Returns the values read back. Python-bearing entities require a separate manual local session approval; other code-bearing types remain refused.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1131,7 +1131,7 @@
   {
     "name": "set_document_settings",
     "title": "Set Document Settings",
-    "description": "Change current frame, frame range, fps, render dimensions/engine (name or installed numeric ID), active take or viewport scene camera. Camera null returns to editor camera. Timeline and activation settings require manual restoration, not Undo.",
+    "description": "Change current frame, frame range, fps, render dimensions/engine (name or installed numeric ID), active take, viewport scene camera or color view_transform (neutral shows colors as given, aces is filmic, or a name from get_document_settings). Camera null returns to editor camera. Timeline and activation settings require manual restoration, not Undo.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1185,6 +1185,9 @@
           ]
         },
         "active_take": {
+          "type": "string"
+        },
+        "view_transform": {
           "type": "string"
         },
         "request_id": {
@@ -1536,6 +1539,9 @@
                     },
                     "minItems": 3,
                     "maxItems": 3
+                  },
+                  {
+                    "type": "string"
                   }
                 ]
               },
@@ -2084,7 +2090,7 @@
   {
     "name": "set_material_surface",
     "title": "Set Material Surface",
-    "description": "Set surface properties in the material\u2019s own node space. Uses unique verified surface ports; reports unsupported or connected fields instead of changing the wrong shader. For classic Standard color/luminance are supported. Select space or node for ambiguous graphs; connected inputs are preserved.",
+    "description": "Set surface properties in the material\u2019s own node space. Uses unique verified surface ports; reports unsupported or connected fields instead of changing the wrong shader. Colors: \"#RRGGBB\", for emission also \"screen:#RRGGBB\", or raw render-space numbers. For classic Standard color/luminance are supported. Select space or node for ambiguous graphs; connected inputs are preserved.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2098,12 +2104,19 @@
           "type": "string"
         },
         "color": {
-          "type": "array",
-          "items": {
-            "type": "number"
-          },
-          "minItems": 3,
-          "maxItems": 3
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "roughness": {
           "type": "number"
@@ -2121,23 +2134,37 @@
           "type": "number"
         },
         "emission_color": {
-          "type": "array",
-          "items": {
-            "type": "number"
-          },
-          "minItems": 3,
-          "maxItems": 3
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "emission_strength": {
           "type": "number"
         },
         "luminance": {
-          "type": "array",
-          "items": {
-            "type": "number"
-          },
-          "minItems": 3,
-          "maxItems": 3
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "enable_luminance": {
           "type": "boolean"
@@ -2581,6 +2608,18 @@
           "minimum": 16,
           "maximum": 8192
         },
+        "quality": {
+          "type": "string",
+          "enum": [
+            "scene",
+            "draft"
+          ],
+          "description": "draft: Redshift only. Fewer samples plus denoising, several times faster. The scene keeps its settings."
+        },
+        "clay": {
+          "type": "boolean",
+          "description": "Gray material and neutral light on everything, to judge form. Always uses Redshift; the scene stays unchanged."
+        },
         "format": {
           "type": "string",
           "enum": [
@@ -2666,6 +2705,18 @@
           "type": "integer",
           "minimum": 16,
           "maximum": 8192
+        },
+        "quality": {
+          "type": "string",
+          "enum": [
+            "scene",
+            "draft"
+          ],
+          "description": "draft: Redshift only. Fewer samples plus denoising, several times faster. The scene keeps its settings."
+        },
+        "clay": {
+          "type": "boolean",
+          "description": "Gray material and neutral light on everything, to judge form. Always uses Redshift; the scene stays unchanged."
         },
         "bit_depth": {
           "type": "integer",
@@ -2759,6 +2810,18 @@
           "minimum": 16,
           "maximum": 8192
         },
+        "quality": {
+          "type": "string",
+          "enum": [
+            "scene",
+            "draft"
+          ],
+          "description": "draft: Redshift only. Fewer samples plus denoising, several times faster. The scene keeps its settings."
+        },
+        "clay": {
+          "type": "boolean",
+          "description": "Gray material and neutral light on everything, to judge form. Always uses Redshift; the scene stays unchanged."
+        },
         "format": {
           "type": "string",
           "enum": [
@@ -2844,6 +2907,18 @@
           "type": "integer",
           "minimum": 16,
           "maximum": 8192
+        },
+        "quality": {
+          "type": "string",
+          "enum": [
+            "scene",
+            "draft"
+          ],
+          "description": "draft: Redshift only. Fewer samples plus denoising, several times faster. The scene keeps its settings."
+        },
+        "clay": {
+          "type": "boolean",
+          "description": "Gray material and neutral light on everything, to judge form. Always uses Redshift; the scene stays unchanged."
         },
         "engine": {
           "type": "string",
@@ -3542,7 +3617,7 @@
   {
     "name": "set_graph_port",
     "title": "Set Graph Port",
-    "description": "Set number, boolean, vector/RGB or existing texture path on a node material port. For XPresso space=xpresso, port is a main:sub ID, unique main ID or #index, only writable described non-script inputs. Connected ports are refused unless replace_connection=true.",
+    "description": "Set number, boolean, vector/RGB, \"#RRGGBB\" on color ports, or existing texture path on a node material port. For XPresso space=xpresso, port is a main:sub ID, unique main ID or #index, only writable described non-script inputs. Connected ports are refused unless replace_connection=true.",
     "inputSchema": {
       "type": "object",
       "properties": {

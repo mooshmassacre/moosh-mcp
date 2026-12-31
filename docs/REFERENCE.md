@@ -33,6 +33,21 @@ There are 84 tools; `plugin/Moosh MCP/tools.json` lists them all.
 - **Several edits at once:** `apply_edits` runs up to 50 edits as one undo step. Later edits can use earlier results (`"$0.id"`). If one fails, undoable edits are rolled back. Document timeline/settings, editor activation and file writes are not part of batches. RenderData activation must be disabled inside a batch. Node-material graph transactions are not part of batches.
 - **Large scenes:** start with `get_scene_summary`, then filter and page `list_entities`. `list_textures` finds missing files.
 
+## Colors
+Cinema 4D stores colors in the render space of the project (ACEScg by default), so the numbers of a web color are not the numbers to write. Every color input accepts:
+- `"#RRGGBB"`: an sRGB color, converted for you. Use it for surfaces and lights. ACES still softens it on screen; `set_document_settings(view_transform="neutral")` shows it unchanged.
+- `"screen:#RRGGBB"`: for emission only. The value is chosen so that the color appears exactly like this after the view transform.
+- `[r,g,b]`: raw render-space numbers, as before.
+
+`get_document_settings` reports the render space, the display and the available view transforms. Changing the view transform is not covered by undo. Checked with Redshift and Standard: `#FF5A1F` renders as 255, 90, 31 with the neutral view, and with `screen:` under ACES.
+
+## Draft and clay
+`render_preview_image`, `start_render`, `start_queued_render` and `render_to_file_blocking` accept:
+- `quality="draft"`: Redshift only. Fewer samples plus denoising. On a scene of metal cards a frame took 4.5 instead of 20 seconds with nearly the same picture; fine texture gets softer.
+- `clay=true`: one gray material and a neutral light from the camera side, to judge form. It always uses Redshift and replaces the scene's lights.
+
+Both change only the snapshot that is rendered, never the scene, and can be combined.
+
 ## Jobs
 Every call has a request ID and never runs twice under the same one. After a timeout the adapter asks what happened instead of sending the call again; `get_request_status` and `list_jobs` do the same by hand. The record lasts for one bridge session and about 300 edits.
 
@@ -78,6 +93,6 @@ The bridge listens only on 127.0.0.1:5577, uses a new token per session in a pri
 .venv/bin/python tests/smoke.py          # live, with the bridge running; reads only
 ```
 
-**Moosh MCP: Self Test (Temporary Scene)** runs inside Cinema 4D with the bridge stopped. It creates every object kind and checks edits, rollback, materials, animation, modeling, every file format and small renders in a temporary scene. It writes `self-test.json` and `self-test-render.json` to `~/.moosh-c4d-mcp`. Version 0.7.0 passed all 336 checks and 8 renders on macOS. Version 0.8.0 passed all 10 offline suites and was connected to Cinema 4D 2027.1.1 on Apple Silicon for read-only smoke checks. Version 0.10.0 passed all 15 offline suites; the full live self-test remains pending. See [production validation checklist](VALIDATION.md).
+**Moosh MCP: Self Test (Temporary Scene)** runs inside Cinema 4D with the bridge stopped. It creates every object kind and checks edits, rollback, materials, animation, modeling, every file format and small renders in a temporary scene. It writes `self-test.json` and `self-test-render.json` to `~/.moosh-c4d-mcp`. Version 0.7.0 passed all 336 checks and 8 renders on macOS. Version 0.8.0 passed all 10 offline suites and was connected to Cinema 4D 2027.1.1 on Apple Silicon for read-only smoke checks. Version 0.11.0 passed all 16 offline suites; the full live self-test remains pending. See [production validation checklist](VALIDATION.md).
 
 The workflow in `.github/workflows` runs all offline suites on Windows, macOS and Linux. They cover the portable code, not Cinema 4D itself.

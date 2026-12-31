@@ -4,7 +4,7 @@ import collections, hashlib, json, os, re, shutil, sys, time, uuid, queue, threa
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION="0.10.0"
+VERSION="0.11.0"
 PORT=5577
 # Private development IDs; obtain registered Plugin IDs before public distribution.
 TIMER_ID=1069781
@@ -338,6 +338,35 @@ def json_value(v):
 def vector(v):
     if not isinstance(v,list) or len(v)!=3 or not all(isinstance(x,(int,float)) and not isinstance(x,bool) and math.isfinite(x) for x in v): raise ValueError("Expected three finite vector values")
     return c4d.Vector(*v)
+
+# Color values are stored in the render space of the document (ACEScg by default), so a hex color must be converted.
+HEX=re.compile(r"(screen:)?#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})")
+def is_hex(v):return isinstance(v,str) and HEX.fullmatch(v.strip()) is not None
+def color(v):
+    """A color as three render-space numbers, "#RRGGBB" (sRGB), or "screen:#RRGGBB" to end up as that exact color after the view transform."""
+    if not isinstance(v,str):return vector(v)
+    m=HEX.fullmatch(v.strip())
+    if m is None:raise ValueError('Expected a color such as "#RRGGBB", "screen:#RRGGBB" or three numbers')
+    digits=m[2] if len(m[2])==6 else "".join(x*2 for x in m[2])
+    rgb=c4d.Vector(*(int(digits[i:i+2],16)/255 for i in (0,2,4)))
+    conv=active().GetColorConverter()
+    if not conv.IsOcioConverter():
+        if m[1]:raise ValueError("A screen color needs OpenColorIO color management in the project settings")
+        return rgb
+    out=conv.TransformColor(rgb,c4d.COLORSPACETRANSFORMATION_OCIO_VIEW_TO_RENDERING if m[1] else c4d.COLORSPACETRANSFORMATION_OCIO_SRGB_TO_RENDERING)
+    return c4d.Vector(*(max(0.0,x) for x in (out.x,out.y,out.z)))
+
+def color_view(doc):
+    if not doc.GetColorConverter().IsOcioConverter():return {"management":"basic"}
+    space,display,view=doc.GetActiveOcioColorSpacesNames()[:3]
+    return {"management":"ocio","render_space":space,"display":display,"view_transform":view,"view_transforms":list(doc.GetOcioViewTransformNames())}
+def view_index(doc,text):
+    if not doc.GetColorConverter().IsOcioConverter():raise ValueError("The view transform needs OpenColorIO color management in the project settings")
+    names=list(doc.GetOcioViewTransformNames());key=text.strip().casefold()
+    for i,name in enumerate(names):
+        low=name.casefold()
+        if low==key or (key=="neutral" and low=="un-tone-mapped") or (key=="aces" and low.startswith("aces")):return i
+    raise ValueError("Unknown view transform; choose neutral, aces or one of: "+", ".join(names))
 
 def siblings(node):
     while node:
@@ -749,7 +778,8 @@ def convert(obj,did,bc,value):
             return param_ids(value)[0]
         if isinstance(value,bool) or number and int(value)==value:return int(value)
     if kind=="number" and number:return float(value)
-    if kind in ("vector","color"):return vector(value)
+    if kind=="color":return color(value)
+    if kind=="vector":return vector(value)
     if kind in ("text","file") and isinstance(value,str) and len(value)<=10000:return value
     if kind=="font" and isinstance(value,str):
         # GetFontDescription returns its own BaseContainer, not a borrowed
@@ -1173,7 +1203,7 @@ def document_view(doc):
     cam=bd.GetSceneCamera(doc) if bd else None
     editor=bd.GetEditorCamera() if bd else None
     view=cam or editor
-    return {"name":doc.GetDocumentName(),"fps":fps,"frame":doc.GetTime().GetFrame(fps),"start":doc.GetMinTime().GetFrame(fps),"end":doc.GetMaxTime().GetFrame(fps),"width":rd[c4d.RDATA_XRES],"height":rd[c4d.RDATA_YRES],"render_engine":render_engine(rd),"path":doc.GetDocumentPath(),"unsaved_changes":bool(doc.GetChanged()),"render_data":handle(rd),"active_camera":handle(cam) if cam is not None and cam.GetDocument()==doc else None,"active_take":handle(td.GetCurrentTake()) if td else None,"viewport_camera":xform(view,"global") if view else None}
+    return {"color":color_view(doc),"name":doc.GetDocumentName(),"fps":fps,"frame":doc.GetTime().GetFrame(fps),"start":doc.GetMinTime().GetFrame(fps),"end":doc.GetMaxTime().GetFrame(fps),"width":rd[c4d.RDATA_XRES],"height":rd[c4d.RDATA_YRES],"render_engine":render_engine(rd),"path":doc.GetDocumentPath(),"unsaved_changes":bool(doc.GetChanged()),"render_data":handle(rd),"active_camera":handle(cam) if cam is not None and cam.GetDocument()==doc else None,"active_take":handle(td.GetCurrentTake()) if td else None,"viewport_camera":xform(view,"global") if view else None}
 
 def scene_summary(doc):
     types=collections.Counter();meshes=[];points=polygons=hidden=objects=depth=0;used=set();lights=[];cameras=[]
@@ -1541,6 +1571,33 @@ def set_passes(rd,names,folder,separate):
             item=c4d.BaseList2D(c4d.Zmultipass);item[c4d.MULTIPASSOBJECT_TYPE]=getattr(c4d,"VPBUFFER_"+PASSES[n][0]);rd.InsertMultipass(item)
     rd[c4d.RDATA_MULTIPASS_FILENAME]=str(folder/"pass");rd[c4d.RDATA_MULTIPASS_SAVEFORMAT]=c4d.FILTER_EXR;rd[c4d.RDATA_MULTIPASS_SAVEDEPTH]=c4d.RDATA_MULTIPASS_SAVEDEPTH_32
     rd[c4d.RDATA_MULTIPASS_SAVEONEFILE]=not separate;rd[c4d.RDATA_MULTIPASS_SUFFIX]=True
+def redshift_settings(rd,what):
+    engine=render_engine(rd)
+    if engine!="redshift":raise ValueError(f"{what} needs Redshift; this render uses {engine}")
+    import redshift
+    return redshift.FindAddVideoPost(rd,c4d.RDATA_RENDERENGINE_REDSHIFT)
+def set_draft(rd):
+    """Fewer samples plus denoising. About four times faster on a scene of metal cards, with nearly the same picture."""
+    post=redshift_settings(rd,"Draft quality");key=lambda n:getattr(c4d,"REDSHIFT_RENDERER_"+n)
+    threshold=key("UNIFIED_ADAPTIVE_ERROR_THRESHOLD");post[threshold]=max(post[threshold],0.25)
+    for name,most in (("UNIFIED_MIN_SAMPLES",4),("UNIFIED_MAX_SAMPLES",64),("BRUTE_FORCE_GI_NUM_RAYS",64),("PROGRESSIVE_RENDERING_NUM_PASSES",64)):post[key(name)]=min(post[key(name)],most)
+    for name in ("REFLECT","REFRACT","AO","LIGHT","VOLUME","SINGLE_SCATTERING","MULTIPLE_SCATTERING"):post[key(name+"_SAMPLES_ENABLED")]=False
+    post[key("DENOISE_ENABLED")]=True;post[key("DENOISE_ENGINE")]=c4d.REDSHIFT_RENDERER_DENOISE_ENGINE_OIDN;post[key("DENOISE_OIDN_QUALITY")]=0
+def set_clay(snap,rd):
+    """One gray material and a neutral light from the camera side. Only for a snapshot: it switches the scene's lights off."""
+    post=redshift_settings(rd,"A clay render")
+    post[c4d.REDSHIFT_RENDERER_MATERIAL_OVERRIDE_ENABLED]=True;post[c4d.REDSHIFT_RENDERER_MATERIAL_OVERRIDE_COLOR]=c4d.Vector(0.5,0.5,0.5)
+    lights={getattr(c4d,n,None) for n in ("Olight","Orslight","Orssky","Orsenvironment")}
+    for obj,_,_ in list(hierarchy(snap.GetFirstObject())):
+        if obj.GetType() in lights:obj[c4d.ID_BASEOBJECT_GENERATOR_FLAG]=False
+    dome=c4d.BaseObject(c4d.Orslight);dome[c4d.REDSHIFT_LIGHT_TYPE]=c4d.REDSHIFT_LIGHT_TYPE_DOME;dome[c4d.REDSHIFT_LIGHT_DOME_MULTIPLIER]=0.6
+    lamp=c4d.BaseObject(c4d.Orslight);lamp[c4d.REDSHIFT_LIGHT_TYPE]=c4d.REDSHIFT_LIGHT_TYPE_PHYSICAL_INFINITE
+    turn=c4d.utils.HPBToMatrix(c4d.Vector(-0.7,-0.7,0));bd=snap.GetActiveBaseDraw()
+    camera=(bd.GetSceneCamera(snap) or bd.GetEditorCamera()) if bd is not None else None
+    if camera is not None:
+        view=camera.GetMg();view.off=c4d.Vector();turn=view*turn
+    lamp.SetMg(turn)
+    for light in (dome,lamp):snap.InsertObject(light)
 PREVIEW_MODES=("render_preview_image","capture_viewport")
 def queue_position(b,snapshot):
     return next((i for i in range(b.GetElementCount()) if os.path.realpath(b.GetElement(i))==os.path.realpath(snapshot)),None)
@@ -1609,6 +1666,7 @@ def render_view(jid):
     j=RENDER_JOBS[jid];end=j.get("finished") or time.monotonic();done=len(j["files"]);total=j["frames"]
     if j["format"]=="mp4" and done:done=total
     out={k:j[k] for k in ("mode","directory","state","files","message","engine","format")}
+    out.update(j.get("look",{}))
     if j["passes"]:out["pass_files"]=j["pass_files"]
     if "picture_viewer" in j:out["picture_viewer"]=j["picture_viewer"]
     if "picture_viewer_error" in j:out["picture_viewer_error"]=j["picture_viewer_error"]
@@ -1895,6 +1953,9 @@ def begin_render(doc,p,mode):
         rd[c4d.RDATA_FRAMESEQUENCE]=c4d.RDATA_FRAMESEQUENCE_CURRENTFRAME
     if preview:
         engine="PREVIEWHARDWARE" if mode=="capture_viewport" else {"scene":None,"standard":"STANDARD","redshift":"REDSHIFT"}[p.get("engine","scene")]
+        if p.get("clay"):
+            if engine=="STANDARD":raise ValueError("A clay render needs Redshift; leave out engine")
+            engine="REDSHIFT"
         if engine:rd[c4d.RDATA_RENDERENGINE]=getattr(c4d,"RDATA_RENDERENGINE_"+engine)
         if mode=="capture_viewport":hide_editor_drawings(rd)
         w,h=editor_size or (max(1,rd[c4d.RDATA_XRES]),max(1,rd[c4d.RDATA_YRES]))
@@ -1906,6 +1967,9 @@ def begin_render(doc,p,mode):
         if "height" in p:rd[c4d.RDATA_YRES]=p["height"]
         if kind=="mp4":   # H.264 needs even sizes
             for side in (c4d.RDATA_XRES,c4d.RDATA_YRES):rd[side]=max(16,int(rd[side])//2*2)
+    if p.get("clay"):
+        rd[c4d.RDATA_RENDERENGINE]=c4d.RDATA_RENDERENGINE_REDSHIFT;set_clay(snap,rd)
+    if p.get("quality")=="draft":set_draft(rd)
     rd[c4d.RDATA_SAVEIMAGE]=True
     rd[c4d.RDATA_FORMAT]=getattr(c4d,FORMATS[kind][0])
     if depth is None and "format" in p:depth=FORMATS[kind][2][0]
@@ -1928,6 +1992,8 @@ def begin_render(doc,p,mode):
         raise
     RENDER_JOBS[jid]={"snapshot":str(scene),"directory":str(folder),"mode":mode,"state":"submitted","files":[],"pass_files":[],"passes":bool(p.get("passes")),"format":kind,"message":"","engine":render_engine(rd),
                       "frames":frames,"started":time.monotonic(),"finished":None,"temporary":temporary,"released":False}
+    look={"quality":p.get("quality","scene"),**({"clay":True} if p.get("clay") else {})}
+    RENDER_JOBS[jid]["look"]=look if mode!="capture_viewport" else {}
     if p.get("to_picture_viewer"):RENDER_JOBS[jid]["picture_viewer"]="pending"
     if viewport is not None:RENDER_JOBS[jid]["viewport"]=viewport
     b.SetUseNet(0,False);b.EnableElement(0,True);b.SetRendering(c4d.BR_START)
@@ -2028,6 +2094,9 @@ def set_port(port,value):
         v=vector(value);old=port.GetPortValue()
         vector_type=getattr(maxon,"Vector",None)
         value=maxon.Vector(v.x,v.y,v.z) if isinstance(vector_type,type) and isinstance(old,vector_type) else maxon.Color(v.x,v.y,v.z)
+    elif is_hex(value):
+        if not isinstance(port.GetPortValue(),maxon.Color):raise ValueError("A hex value is only accepted on color ports")
+        v=color(value);value=maxon.Color(v.x,v.y,v.z)
     elif isinstance(value,str):
         # Text is accepted for texture paths only; other string ports can hold code (OSL).
         if not isinstance(port.GetPortValue(),maxon.Url) and str(port.GetId())!="path":raise ValueError("Text is only accepted on texture path ports")
@@ -2095,7 +2164,10 @@ def graph_write_input(port,value,replace=False):
         if not replace:raise ValueError("Input is connected; use an explicit disconnection or replacement")
         graph_disconnect_input(port)
     set_port(port,value)
-    return graph_value(port.GetPortValue())
+def write_ports(graph,plan,replace=False):
+    """Write {key:(port,value)} and return the new values. A port still reports its old value until the transaction is committed."""
+    graph_transaction(graph,lambda:[graph_write_input(port,value,replace) for port,value in plan.values()])
+    return {key:graph_value(port.GetPortValue()) for key,(port,_) in plan.items()}
 
 def graph_connect(source,target,replace=False):
     import maxon
@@ -2185,8 +2257,9 @@ def surface_values(p):
         if k=="enable_luminance":
             if not isinstance(v,bool):raise ValueError("enable_luminance must be boolean")
         elif k in ("color","luminance","emission_color"):
-            vector(v)
-            if any(x<0 for x in v):raise ValueError(k+" must have nonnegative components")
+            if k=="color" and is_hex(v) and v.strip().startswith("screen:"):raise ValueError("A screen color only fits emission; the look of a lit surface depends on the light. Use #RRGGBB, or view_transform neutral")
+            if not is_hex(v):vector(v)
+            if not isinstance(v,str) and any(x<0 for x in v):raise ValueError(k+" must have nonnegative components")
         elif isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v) or v<0 or (k=="ior" and v<1) or (k in ("roughness","metalness","reflectance","transmission") and v>1):
             raise ValueError("Invalid surface property value: "+k)
     if "luminance" in vals and "emission_color" in vals:raise ValueError("Use luminance or emission_color, not both")
@@ -2226,9 +2299,10 @@ def set_surface(doc,obj,p):
             name,port=match
             if list(port.GetConnections(maxon.PORT_DIR.INPUT)):connected.append(key);continue
             plan[field]=(key,name,port,value)
-        def modify():
-            return {key:{"port":name,"value":graph_write_input(port,value)} for key,name,port,value in plan.values()}
-        applied=change(doc,obj,lambda:graph_transaction(graph,modify)) if plan else {}
+        def write():
+            values=write_ports(graph,{key:(port,value) for key,_,port,value in plan.values()})
+            return {key:{"port":name,"value":values[key]} for key,name,_,_ in plan.values()}
+        applied=change(doc,obj,write) if plan else {}
         return {"updated":bool(applied),"engine":material_engine(obj),"space":space,"node":str(n.GetPath()),"applied":applied,"unsupported":unsupported,"connected":connected}
     if obj.GetType()!=c4d.Mmaterial:
         # Octane/legacy Redshift parameters are version-dependent. Inspect then
@@ -2258,7 +2332,7 @@ def set_surface(doc,obj,p):
         if k not in mapping:unsupported.append(k);continue
         sym,toggle=mapping[k];pid=getattr(c4d,sym,None)
         if pid is None:unsupported.append(k);continue
-        if k in ("color","luminance","emission_color"):v=vector(v)
+        if k in ("color","luminance","emission_color"):v=color(v)
         plan.append((k,pid,v,getattr(c4d,toggle,None) if toggle else None))
     def edit():
         applied={}
@@ -2695,7 +2769,11 @@ def dispatch(name,p):
         camera=camera_from_handle(p["active_camera"]) if "active_camera" in p else None
         if "active_camera" in p and doc.GetActiveBaseDraw() is None:raise RuntimeError("No active viewport")
         engine=renderer_id(p["render_engine"]) if "render_engine" in p else None
+        if BATCHING and "view_transform" in p:raise ValueError("The view transform cannot be changed inside a batch")
+        view=view_index(doc,p["view_transform"]) if "view_transform" in p else None
         def edit():
+            if view is not None:
+                doc[c4d.DOCUMENT_OCIO_VIEW_TRANSFORM]=view;doc.UpdateOcioColorSpaces()
             if take is not None:doc.GetTakeData().SetCurrentTake(take)
             if "active_camera" in p:doc.GetActiveBaseDraw().SetSceneCamera(camera)
             rd=doc.GetActiveRenderData()
@@ -2937,7 +3015,7 @@ def dispatch(name,p):
                 return int(v) if kind=="integer" else float(v)
             if kind=="bool" and isinstance(v,bool):return v
             if kind=="text" and isinstance(v,str):return v
-            if kind in ("vector","color"):return vector(v)
+            if kind in ("vector","color"):return color(v) if kind=="color" else vector(v)
             raise ValueError("Wrong user-data type")
         if any(k in p for k in ("minimum","maximum","step","unit")) and not numeric:raise ValueError("Range/options apply to numeric user data")
         if "minimum" in p and "maximum" in p and p["minimum"]>p["maximum"]:raise ValueError("Invalid user-data range")
@@ -3022,7 +3100,7 @@ def dispatch(name,p):
         if p["space"]=="xpresso":return xpresso_write_port(doc,xpresso_tag(obj),p)
         graph=material_graph(obj,p["space"]);node=find_node(graph,p["node"])
         port=find_port(node,p["port"])
-        return change(doc,obj,lambda:graph_transaction(graph,lambda:{"updated":True,"value":graph_write_input(port,p["value"],p.get("replace_connection",False))}))
+        return change(doc,obj,lambda:{"updated":True,**write_ports(graph,{"value":(port,p["value"])},p.get("replace_connection",False))})
     if name=="remove_graph_node":
         if p.get("confirm") is not True:raise ValueError("Explicit confirmation required")
         if p["space"]=="xpresso":
