@@ -1,10 +1,10 @@
-# Guide for AI agents
+# Rules for AI agents
 
 How to update an installed Moosh MCP, change the code, and publish a new version. For what the project does and how to connect a client, read `README.md`.
 
 Commands are for macOS and run from the repository root. On Windows use `.venv\Scripts\python.exe` instead of `.venv/bin/python`.
 
-## Rules
+## Always
 1. **Do not credit an AI.** No `Co-Authored-By` lines, "Generated with" notes or bot authors in commits, tags, pull requests or files. Commit with the git identity already configured in the clone and do not change it.
 2. **Ask the owner first** before you commit, push, merge, create a tag, install an update, or restart Cinema 4D. A yes to one of these does not cover the others.
 3. **Leave the confirmation dialogs in Cinema 4D to the person.** Never click "Edit scene" or "Full Python" approvals for them.
