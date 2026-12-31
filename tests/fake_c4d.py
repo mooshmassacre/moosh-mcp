@@ -27,16 +27,34 @@ class Node:
     def GetDown(self):return self.children[0] if self.children else None
     def GetTags(self):return []
     def GetFirstShader(self):return None
+class RenderData(Node):
+    """Its container is the only value here that an undo puts back."""
+    def __init__(self):super().__init__("render data");self.data={}
+    def GetDataInstance(self):return self
+    def SetString(self,key,value):self.data[key]=value
+    def GetString(self,key):return self.data.get(key,"")
 class Document:
     """Records undo steps the way the bridge is expected to use them."""
-    def __init__(self):self.objects=[];self.steps=[];self.open=None;self.dirty=0
+    def __init__(self):self.objects=[];self.steps=[];self.undone=[];self.open=None;self.dirty=0;self.rd=RenderData();self.rd.doc=self;self.before=[]
     def StartUndo(self):assert self.open is None;self.open=[]
-    def AddUndo(self,kind,obj):self.open.append((kind,obj))
+    def AddUndo(self,kind,obj):
+        if not self.open:self.before.append(dict(self.rd.data))
+        self.open.append((kind,obj))
     def EndUndo(self):
         if self.open:self.steps.append(self.open)   # Cinema 4D records no empty step
         self.open=None
-    def DoUndo(self):self.steps.pop();return True
-    def GetActiveRenderData(self):return "render data"
+    def _swap(self,source,target):
+        step=source.pop();data=self.before.pop() if source is self.steps else step[1]
+        step=step if source is self.steps else step[0]
+        if target is self.undone:target.append((step,self.rd.data))
+        else:target.append(step);self.before.append(self.rd.data)
+        self.rd.data=data;return True
+    def DoUndo(self):return self._swap(self.steps,self.undone)
+    def DoRedo(self):return self._swap(self.undone,self.steps)
+    def user_step(self,name):
+        """An action the person takes in Cinema 4D."""
+        self.StartUndo();self.AddUndo("user",name);self.EndUndo();self.dirty+=1
+    def GetActiveRenderData(self):return self.rd
     def GetActiveObject(self):return None
     def GetFirstObject(self):return self.objects[0] if self.objects else None
     def GetMaterials(self):return []

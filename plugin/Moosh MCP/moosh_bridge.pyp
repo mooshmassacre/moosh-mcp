@@ -509,6 +509,25 @@ def require_idle(outcome):
 def check_write():
     if not WRITE:raise PermissionError("Write operations disabled. Enable explicitly from Extensions > Moosh MCP: Toggle Write Access.")
     require_idle("no edit was made")
+UNDO_MARK=1069799   # container ID of the marker, inside the render data that every bridge undo step contains
+def mark_undo(doc):
+    """Sign the open undo step. Counters cannot tell an edit by the person from a redraw, but the marker
+    disappears only when this very step is undone."""
+    rd=doc.GetActiveRenderData();token=uuid.uuid4().hex
+    rd.GetDataInstance().SetString(UNDO_MARK,token)
+    return doc,rd,token
+def undo_marked():
+    doc,rd,token=LAST_UNDO
+    return owner(rd)==doc and rd.GetDataInstance().GetString(UNDO_MARK)==token
+def undo_last(doc):
+    global LAST_UNDO
+    if not LAST_UNDO or LAST_UNDO[0]!=doc or not undo_marked():raise RuntimeError("No verified current bridge undo; use Cinema 4D Undo manually")
+    c4d.StopAllThreads();doc.DoUndo()
+    if undo_marked():   # that was a step by the person: put it back
+        doc.DoRedo();c4d.EventAdd()
+        raise RuntimeError("Something else changed after the last bridge edit, so nothing was undone; use Cinema 4D Undo manually")
+    LAST_UNDO=None;c4d.EventAdd();return {"undone":True}
+
 def change(doc,obj,fn):
     global LAST_UNDO
     check_write()
@@ -522,6 +541,7 @@ def change(doc,obj,fn):
     try:
         if doc.AddUndo(c4d.UNDOTYPE_CHANGE_SMALL,doc.GetActiveRenderData()) is False:
             raise RuntimeError("Could not start a safe undo block")
+        mark=mark_undo(doc)
     except BaseException:
         doc.EndUndo();raise
     try:
@@ -531,7 +551,7 @@ def change(doc,obj,fn):
         doc.EndUndo();doc.DoUndo();LAST_UNDO=None;c4d.EventAdd();raise
     doc.EndUndo()
     c4d.EventAdd()
-    LAST_UNDO=(doc,doc.GetDirty(c4d.DIRTYFLAGS_ALL))
+    LAST_UNDO=mark
     return r
 
 # ---- Argument validation (nested batch calls never pass through the MCP SDK's own check) ----
@@ -589,7 +609,7 @@ def apply_edits(calls):
     c4d.StopAllThreads()
     doc.StartUndo()
     # Guarantees this undo step is never empty, so a rollback cannot reach the user's own last action.
-    doc.AddUndo(c4d.UNDOTYPE_CHANGE_SMALL,doc.GetActiveRenderData())
+    doc.AddUndo(c4d.UNDOTYPE_CHANGE_SMALL,doc.GetActiveRenderData());mark=mark_undo(doc)
     BATCHING=True
     try:
         for i,call in enumerate(calls):
@@ -613,7 +633,7 @@ def apply_edits(calls):
     if failure:
         LAST_UNDO=None
         raise RuntimeError(failure+". All edits of this batch were rolled back.")
-    LAST_UNDO=(doc,doc.GetDirty(c4d.DIRTYFLAGS_ALL))
+    LAST_UNDO=mark
     return {"applied":len(results),"undo_steps":1,"results":results}
 
 # ---- Entity kinds: names of c4d constants, resolved when used ----
@@ -1799,12 +1819,12 @@ def viewport_context(doc):
 
 def set_snapshot_editor_camera(source,snapshot):
     """Approximate the active view on a detached render snapshot. Never alter live camera or view.
-    A standard camera clone with no animated branches retains projection/lens settings."""
+    A camera clone with no animated branches retains projection/lens settings."""
     bd=source.GetActiveBaseDraw()
     camera=bd.GetSceneCamera(source)
     if camera is None:camera=bd.GetEditorCamera()
-    if camera is None or camera.GetType()!=c4d.Ocamera:
-        raise ValueError("Editor-view approximation requires a standard Cinema 4D camera; use view=render instead")
+    if camera is None or camera.GetType() not in (c4d.Ocamera,c4d.Orscamera):   # 2027 looks through a Redshift camera by default
+        raise ValueError("Editor-view approximation requires a standard or Redshift camera; use view=render instead")
     render_view=snapshot.GetRenderBaseDraw()
     if render_view is None:raise RuntimeError("Snapshot has no render view")
     copy=camera.GetClone(c4d.COPYFLAGS_NO_BRANCHES)
@@ -1812,7 +1832,7 @@ def set_snapshot_editor_camera(source,snapshot):
     # Camera child objects are not needed; keep only the cloned camera.
     for child in list(siblings(copy.GetDown())):child.Remove()
     snapshot.InsertObject(copy);copy.SetName("Moosh MCP editor view (snapshot only)")
-    copy.SetMg(bd.GetMg());copy[c4d.CAMERA_PROJECTION]=bd.GetProjection()
+    copy.SetMg(camera.GetMg());copy[c4d.CAMERA_PROJECTION]=bd.GetProjection()
     render_view.SetSceneCamera(copy,False)
     if render_view.GetSceneCamera(snapshot)!=copy:raise RuntimeError("Snapshot refused editor camera")
     return bd.GetFrame()
@@ -2378,6 +2398,7 @@ def xpresso_edit(doc,tag,fn):
     try:
         if not doc.AddUndo(c4d.UNDOTYPE_CHANGE_SMALL,doc.GetActiveRenderData()):
             raise RuntimeError("Could not open safe undo for XPresso")
+        mark=mark_undo(doc)
     except BaseException:
         doc.EndUndo();raise
     try:
@@ -2385,7 +2406,7 @@ def xpresso_edit(doc,tag,fn):
         result=fn()
     except BaseException:
         doc.EndUndo();doc.DoUndo();LAST_UNDO=None;c4d.EventAdd();raise
-    doc.EndUndo();c4d.EventAdd();LAST_UNDO=(doc,doc.GetDirty(c4d.DIRTYFLAGS_ALL));return result
+    doc.EndUndo();c4d.EventAdd();LAST_UNDO=mark;return result
 
 def xpresso_apply(doc,p):
     obj=resolve(p["id"]);new=False
@@ -2795,9 +2816,7 @@ def dispatch(name,p):
         def insert_layer():
             layer.InsertUnder(parent or doc.GetLayerObjectRoot());doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,layer);return meta(layer,parent,0,"layer")
         return change(doc,None,insert_layer)
-    if name=="undo":
-        if not LAST_UNDO or LAST_UNDO[0]!=doc or LAST_UNDO[1]!=doc.GetDirty(c4d.DIRTYFLAGS_ALL):raise RuntimeError("No verified current bridge undo; use Cinema 4D Undo manually")
-        doc.DoUndo();LAST_UNDO=None;c4d.EventAdd();return {"undone":True}
+    if name=="undo":return undo_last(doc)
     if name=="list_xpresso_operators":
         q=p.get("query","").casefold();limit=p.get("limit",250);offset=p.get("offset",0)
         ops=[{"symbol":k,"id":v} for k,v in sorted(xpresso_operators().items()) if q in k.casefold() or q in str(v)]

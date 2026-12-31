@@ -1,5 +1,6 @@
 """Bugs found while modeling with 0.8.0 in Cinema 4D 2027."""
 import unittest
+from unittest import mock
 from fake_c4d import load,Node
 
 def without(c4d,*names):
@@ -102,5 +103,49 @@ class Preview(Case):
                 self.assertIs(rd.post[getattr(self.c4d,"VP_PREVIEWHARDWARE_DISPLAYFILTER_"+name)],False,name)
             for name in ("SPLINE","POLYGON","GENERATOR"):
                 self.assertNotIn(getattr(self.c4d,"VP_PREVIEWHARDWARE_DISPLAYFILTER_"+name),rd.post,name)
+
+class Undo(Case):
+    def setUp(self):
+        super().setUp();self.doc=self.c4d.document;self.p.active=lambda:self.doc
+    def edit(self):return self.p.change(self.doc,None,lambda:"done")
+    def redraw(self):self.doc.dirty+=4                          # Cinema 4D counts rebuilt caches as changes
+    def undo(self):return self.p.dispatch("undo",{})
+    def test_works_after_the_redraw_that_follows_an_edit(self):
+        self.edit();self.redraw()
+        self.assertEqual(self.undo(),{"undone":True});self.assertEqual(self.doc.steps,[])
+    def test_works_after_a_batch(self):
+        self.p.apply_edits([]);self.redraw()
+        self.assertEqual(self.undo(),{"undone":True});self.assertEqual(self.doc.steps,[])
+    def test_never_takes_back_what_the_person_did_afterwards(self):
+        self.edit();self.redraw();self.doc.user_step("moved a light");steps=list(self.doc.steps)
+        with self.assertRaisesRegex(RuntimeError,"Something else changed"):self.undo()
+        self.assertEqual(self.doc.steps,steps);self.assertEqual(self.doc.undone,[])
+    def test_leaves_the_scene_alone_when_the_person_undid_the_edit_already(self):
+        self.doc.user_step("earlier work");self.edit();self.doc.DoUndo();steps=list(self.doc.steps)
+        with self.assertRaisesRegex(RuntimeError,"No verified"):self.undo()
+        self.assertEqual(self.doc.steps,steps)
+    def test_only_the_last_edit_and_only_once(self):
+        self.edit();self.edit();self.undo();self.assertEqual(len(self.doc.steps),1)
+        with self.assertRaisesRegex(RuntimeError,"No verified"):self.undo()
+        self.assertEqual(len(self.doc.steps),1)
+    def test_refused_edit_cannot_be_undone_again(self):
+        self.doc.user_step("earlier work")
+        def fail():raise ValueError("bad value")
+        with self.assertRaises(ValueError):self.p.change(self.doc,None,fail)
+        with self.assertRaisesRegex(RuntimeError,"No verified"):self.undo()
+        self.assertEqual(len(self.doc.steps),1)
+
+class EditorCamera(Case):
+    def capture(self,kind):
+        source=mock.Mock();snapshot=mock.Mock();bd=source.GetActiveBaseDraw.return_value;bd.GetSceneCamera.return_value=None
+        bd.GetEditorCamera.return_value.GetType.return_value=kind
+        clone=mock.MagicMock();clone.GetDown.return_value=None;bd.GetEditorCamera.return_value.GetClone.return_value=clone
+        snapshot.GetRenderBaseDraw.return_value.GetSceneCamera.return_value=clone
+        self.p.set_snapshot_editor_camera(source,snapshot);return snapshot,clone,bd
+    def test_redshift_editor_camera_of_2027_is_accepted(self):
+        snapshot,clone,bd=self.capture(self.c4d.Orscamera)
+        snapshot.InsertObject.assert_called_once_with(clone);clone.SetMg.assert_called_once_with(bd.GetEditorCamera.return_value.GetMg.return_value)   # the view's own matrix can be out of date
+    def test_other_cameras_are_still_refused(self):
+        with self.assertRaisesRegex(ValueError,"view=render"):self.capture(12345)
 
 if __name__=="__main__":unittest.main()

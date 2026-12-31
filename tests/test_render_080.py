@@ -80,7 +80,7 @@ class RenderObservation(Base):
         c=self.c4d;source=mock.Mock();snapshot=mock.Mock();bd=source.GetActiveBaseDraw.return_value
         camera=mock.Mock();camera.GetType.return_value=c.Ocamera
         bd.GetSceneCamera.return_value=camera;bd.GetFrame.return_value={"cl":0,"ct":0,"cr":1279,"cb":719}
-        bd.GetMg.return_value="editor matrix";bd.GetProjection.return_value=c.Pperspective
+        camera.GetMg.return_value="editor matrix";bd.GetProjection.return_value=c.Pperspective
         class Clone(dict):
             def GetDown(self):return None
             def SetName(self,name):self.name=name
