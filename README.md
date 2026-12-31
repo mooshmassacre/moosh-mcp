@@ -1,10 +1,10 @@
-# Moosh C4D MCP Bridge 0.5.1
+# Moosh MCP 0.5.2
 Independent Cinema 4D 2027 Python plugin and official MCP Python SDK stdio adapter. No modification of the built-in Maxon MCP or licensing. The installed Maxon tool inventory is used as a functional roadmap, not imported executable code.
 
 ## Start (Mac)
-1. Installed user plugin: Cinema 4D preferences folder → plugins/MooshMCPBridge.
-2. In Cinema 4D, Extensions → MooshMCPBridge → **Moosh MCP: Start (Read Only)**.
-3. Codex global MCP server is named `moosh-c4d`. Open a new Codex session after configuration changes, then ask it to call ping and list_entities.
+1. Installed user plugin: Cinema 4D preferences folder → plugins/Moosh MCP.
+2. In Cinema 4D, Extensions → Moosh MCP → **Moosh MCP: Start (Read Only)**.
+3. Codex global MCP server is named `moosh-mcp`. Open a new Codex session after configuration changes, then ask it to call ping and list_entities.
 4. For scene edits, independently approve **Moosh MCP: Toggle Write Access** in Cinema 4D. Disable when finished. The server stays local (127.0.0.1:5577), uses a per-session bearer token in a private file, and rejects unauthenticated / browser-origin requests.
 5. **Moosh MCP: Stop** shuts down the connection. Restart Cinema 4D to reload updated plugin code. Native MCP can remain off.
 6. To rerun tests, stop the bridge and execute **Moosh MCP: Self Test (Temporary Scene)**. A temporary document is created and closed. It does not modify saved projects.
@@ -23,7 +23,7 @@ Create a Python environment for the out-of-process MCP adapter:
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.lock.txt
 python3 install.py --prefs "/path/from/Cinema 4D/Open Preferences Folder"
-codex mcp add moosh-c4d -- "$(pwd)/.venv/bin/python" "$(pwd)/server.py"
+codex mcp add moosh-mcp -- "$(pwd)/.venv/bin/python" "$(pwd)/server.py"
 ```
 
 Restart Cinema 4D to load the installed plugin automatically; the server itself starts when requested from Extensions. The first session is read-only. The project is currently tested on macOS ARM64; other operating systems require validation. Use registered Maxon plugin IDs before distributing to others.

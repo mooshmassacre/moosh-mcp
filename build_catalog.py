@@ -76,6 +76,6 @@ tool('set_graph_port','Set a scalar, boolean or RGB value on a top-level materia
 tool('remove_graph_node','Remove an explicitly identified top-level material graph node with transaction undo.',{'id':S,'space':S,'node':S,'confirm':{'type':'boolean','const':True}},['id','space','node','confirm'],True)
 tool('exec_python','Run Python in Cinema 4D on the main thread, with persistent console namespace containing c4d, maxon, doc, and op. Full Console mode must be manually enabled. Returns a job ID. Code has the same privileges as Cinema 4D; use only the user-authorized operations.',{'code':{'type':'string','minLength':1,'maxLength':100000}},['code'],True)
 tool('get_python_status','Return status, captured stdout/stderr and the result variable of a submitted console job. Does not execute code.',{'job_id':S},['job_id'])
-(root/'plugin/MooshMCPBridge/tools.json').write_text(json.dumps(tools,indent=2)+'\n')
+(root/'plugin/Moosh MCP/tools.json').write_text(json.dumps(tools,indent=2)+'\n')
 (root/'coverage.json').write_text(json.dumps({'original_inventory':ref,'implemented':{t['name']:ref.get(t['name'],'bridge') for t in tools},'pending':{n:g for n,g in ref.items() if n not in {t['name'] for t in tools}}},indent=2)+'\n')
 print(f'{len(tools)} tools of {len(ref)} reference tools')

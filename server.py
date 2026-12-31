@@ -7,9 +7,9 @@ from mcp.server.stdio import stdio_server
 from mcp import types
 
 ROOT=Path(__file__).parent
-CAT=json.loads((ROOT/"plugin/MooshMCPBridge/tools.json").read_text())
+CAT=json.loads((ROOT/"plugin/Moosh MCP/tools.json").read_text())
 CONFIG=Path.home()/".moosh-c4d-mcp/connection.json"
-server=Server("moosh-c4d-mcp",version="0.5.1",instructions="Independent local Cinema 4D bridge. Start the plugin in Cinema 4D. Editing requires manual write access and never retries failed write operations.")
+server=Server("moosh-mcp",version="0.5.2",instructions="Independent local Cinema 4D bridge. Start the plugin in Cinema 4D. Editing requires manual write access and never retries failed write operations.")
 @server.list_tools()
 async def list_tools():
     return [types.Tool(name=t["name"],title=t["title"],description=t["description"],inputSchema=t["inputSchema"],annotations=types.ToolAnnotations(readOnlyHint=not t["write"],destructiveHint=False if not t["write"] else True,idempotentHint=not t["write"],openWorldHint=False)) for t in CAT]

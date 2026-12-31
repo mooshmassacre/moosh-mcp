@@ -2,7 +2,7 @@
 import math, struct, zlib
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
-out=root/'plugin/MooshMCPBridge/res'
+out=root/'plugin/Moosh MCP/res'
 out.mkdir(exist_ok=True)
 def col(s):
     s=s.lstrip('#');return tuple(int(s[i:i+2],16) for i in (0,2,4))+(255,)
