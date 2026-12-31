@@ -4,8 +4,8 @@
   "source": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
   "archive_sha256": "d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8",
   "mcp_version": "1.30.0",
-  "moosh_version": "0.10.0",
-  "moosh_commit": "8f7dd27f39171bc635e66305f573ecfa005b0a37",
-  "tool_count": 84,
+  "moosh_version": "0.12.1",
+  "moosh_commit": "f7693dfc25fc9dda28a16991a2c78bba9df42bd1",
+  "tool_count": 86,
   "requirements_sha256": "c8dda7234d97c5444f9a0620f50e9f3d7994cd80dcf681c9d48e73100ed38ba3"
 }

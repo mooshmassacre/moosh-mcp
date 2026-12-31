@@ -59,8 +59,8 @@ for name,old in [('install.json','0.7.0'),('custom.json','0.6.0')]:
      initialized=await session.initialize(); tools=await session.list_tools()
      assert initialized.serverInfo.version==info["moosh_version"]
      assert len(tools.tools)==info["tool_count"]
-     assert "force_restart_cinema4d" in {tool.name for tool in tools.tools}
-     # No tool calls here: 0.10 ordinary calls can open C4D.
+     assert {"force_restart_cinema4d","create_fur","create_studio"} <= {tool.name for tool in tools.tools}
+     # No tool calls here: ordinary calls can open C4D.
      print(f"Installed fixture MCP handshake {initialized.serverInfo.version}: {len(tools.tools)} tools; no calls made")
   asyncio.run(handshake())
  print(name,"OK")

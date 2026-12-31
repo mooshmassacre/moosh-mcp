@@ -1,6 +1,8 @@
 # macOS native installer
 
-**Moosh MCP 0.10.0 — Apple Silicon (arm64), macOS 13 or newer.** The bridge payload is pinned to published tag v0.10.0, commit `8f7dd27f39171bc635e66305f573ecfa005b0a37`. Cinema 4D 2027 is the validated application version; older preferences are listed for information only. This build is not universal/Intel.
+**Moosh MCP 0.12.1 — Apple Silicon (arm64), macOS 13 or newer.** The bridge payload is pinned to published tag v0.12.1, commit `f7693dfc25fc9dda28a16991a2c78bba9df42bd1`. Cinema 4D 2027 is the validated application version; older preferences are listed for information only. This build is not universal/Intel.
+
+This release bundles 86 MCP tools, including fur and studio construction, draft/clay previews, and the viewport/render aspect-ratio correction.
 
 ## Install
 
@@ -8,7 +10,7 @@
 2. Select one Cinema 4D 2027 preferences folder. If needed, find the actual folder in Cinema 4D via Preferences → Open Preferences Folder, then choose it. For an additional search path, configure it in Cinema 4D Preferences → Plugins first, then choose **Custom plugins…**. Do not install Moosh MCP into multiple search directories for the same profile.
 3. Save and close Cinema 4D yourself; press Refresh. Installation checks that Cinema 4D is closed again immediately before copying anything into its plugin search directory.
 4. Click Install and confirm the destination. The installer stages the new files, preserves the existing plugin in a unique backup directory outside plugin search paths, and installs just Moosh MCP. It requires no administrator rights and downloads nothing.
-5. Open Cinema 4D yourself. Open Extensions → Moosh MCP → Panel to configure Codex or Claude, if desired. The installer does not change any client configuration, start or restart Cinema 4D. The published 0.10.0 plugin automatically starts Moosh MCP in scene-edit mode when Cinema 4D next opens; Full Python and persistent Python remain disabled until approved locally. After a compatible client is connected, an ordinary tool call can also open Cinema 4D if it is closed; status/history-only calls do not open it. The forced-restart tool requires a separate on-screen decision. The installer itself never invokes these tools.
+5. Open Cinema 4D yourself. Open Extensions → Moosh MCP → Panel to configure Codex or Claude, if desired. The installer does not change any client configuration, start or restart Cinema 4D. The published 0.12.1 plugin automatically starts Moosh MCP in scene-edit mode when Cinema 4D next opens; Full Python and persistent Python remain disabled until approved locally. After a compatible client is connected, an ordinary tool call can also open Cinema 4D if it is closed; status/history-only calls do not open it. The forced-restart tool requires a separate on-screen decision. The installer itself never invokes these tools.
 
 If an existing matching Git checkout is discovered from installed plugin metadata, the installer can preserve its source and Python launcher; the private updater continues to use the user's existing Git credentials. It never reads or includes those credentials. A changed/dirty checkout may still have updates blocked until the user resolves its Git state. A new standalone installation keeps its independent runtime in `~/Library/Application Support/Moosh MCP/releases/`. It has no Git clone, so use a new installer ZIP for future versions. The plugin's Git updater refuses safely in that standalone case. Do not add random credentials or copy a private checkout into a distributable installer.
 
@@ -27,7 +29,7 @@ This does not modify preferences. The complete list of arbitrary additional modu
 
 ### Upgrade from an earlier installer version
 
-The installer preserves each standalone adapter release and backs up the old plugin. It does not edit Codex/Claude settings. If a client was pointed at an earlier standalone folder (such as 0.8 or 0.9), reconnect it to the new 0.10 adapter: remove only the old Moosh MCP entry using that client's own configuration UI or the old release's client configuration helper, then choose **Install** or **Copy config** in the new Cinema 4D panel. Back up the previous client configuration first. The panel intentionally refuses to overwrite a same-named entry belonging to another path. Do not remove the previous release until any clients that need it have been migrated. Exact matching Git checkouts can retain their existing stable client path.
+The installer preserves each standalone adapter release and backs up the old plugin. It does not edit Codex/Claude settings. If a client was pointed at an earlier standalone folder (such as 0.8 or 0.9), reconnect it to the new adapter: remove only the old Moosh MCP entry using that client's own configuration UI or the old release's client configuration helper, then choose **Install** or **Copy config** in the new Cinema 4D panel. Back up the previous client configuration first. The panel intentionally refuses to overwrite a same-named entry belonging to another path. Do not remove the previous release until any clients that need it have been migrated. Exact matching Git checkouts can retain their existing stable client path.
 
 ## Build
 
@@ -42,7 +44,7 @@ The metadata in `runtime-info.json` is the single build version/commit/tool-coun
 
 Package with the native archive utility:
 ```sh
-ditto -c -k --sequesterRsrc --keepParent ".build/Moosh MCP Installer.app" ".build/Moosh-MCP-Installer-0.10.0-macOS-arm64.zip"
+ditto -c -k --sequesterRsrc --keepParent ".build/Moosh MCP Installer.app" ".build/Moosh-MCP-Installer-0.12.1-macOS-arm64.zip"
 ```
 
 ## Verification
