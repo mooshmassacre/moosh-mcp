@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Moosh MCP Installer</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2=".8" y2="1" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#344B67"/>
+      <stop offset=".48" stop-color="#202F45"/>
+      <stop offset="1" stop-color="#122134"/>
+    </linearGradient>
+    <linearGradient id="top" x1=".15" y1=".1" x2=".85" y2="1" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#B6ECFF"/>
+      <stop offset=".55" stop-color="#75B9E6"/>
+      <stop offset="1" stop-color="#54A8D9"/>
+    </linearGradient>
+    <linearGradient id="right" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#658CB8"/>
+      <stop offset="1" stop-color="#405A84"/>
+    </linearGradient>
+    <linearGradient id="left" x1="0" y1="0" x2=".8" y2="1" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#466B88"/>
+      <stop offset="1" stop-color="#233447"/>
+    </linearGradient>
+    <linearGradient id="badge" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#FFF3CD"/>
+      <stop offset=".5" stop-color="#FFD18A"/>
+      <stop offset="1" stop-color="#EBA951"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feGaussianBlur stdDeviation="24"/>
+    </filter>
+  </defs>
+  <rect x="99" y="112" width="826" height="826" rx="190" fill="#0B1423" opacity=".37" filter="url(#shadow)"/>
+  <rect x="100" y="100" width="824" height="824" rx="180" fill="url(#tile)" stroke="#4B617B" stroke-width="6"/>
+  <rect x="109" y="109" width="806" height="806" rx="171" fill="none" stroke="#9AD8FF" stroke-width="4" opacity=".12"/>
+  <!-- Moosh's original isometric terminal cube, scaled without changing the mark. -->
+  <g transform="translate(100 93) scale(23)">
+    <path d="M16 3 L28 10 L28 22 L16 29 L4 22 L4 10 Z" transform="translate(0 0.75)" fill="#091624" opacity=".44" stroke="#091624" stroke-width="2.5" stroke-linejoin="round"/>
+    <path d="M16 3 L28 10 L28 22 L16 29 L4 22 L4 10 Z" fill="#344B67" stroke="#9AD8FF" stroke-width="1.65" stroke-linejoin="round"/>
+    <path d="M16 3 L28 10 L16 17 L4 10 Z" fill="url(#top)" stroke="#9AD8FF" stroke-width="1.3" stroke-linejoin="round"/>
+    <path d="M16 17 L28 10 L28 22 L16 29 Z" fill="url(#right)" stroke="#9AD8FF" stroke-width="1.3" stroke-linejoin="round"/>
+    <path d="M4 10 L16 17 L16 29 L4 22 Z" fill="url(#left)" stroke="#9AD8FF" stroke-width="1.3" stroke-linejoin="round"/>
+    <path d="M5.2 14.3 L14.8 20 L14.8 27.3 L5.2 21.7 Z" fill="#213143"/>
+    <path d="M7.5 16.8 L11 20.6 L7.5 21.4 M11.8 23.7 L14 24.9" fill="none" stroke="#FFD18A" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <!-- Make the install action legible at Dock/Finder sizes. -->
+  <circle cx="766" cy="764" r="145" fill="#091624" opacity=".38" filter="url(#shadow)"/>
+  <circle cx="750" cy="746" r="142" fill="#13243A" stroke="#293F58" stroke-width="5"/>
+  <circle cx="750" cy="746" r="126" fill="url(#badge)" stroke="#FFF1C8" stroke-width="6"/>
+  <path d="M750 675 V756 M714 720 L750 756 L786 720" fill="none" stroke="#213143" stroke-width="25" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M687 771 V798 Q687 814 703 814 H797 Q813 814 813 798 V771" fill="none" stroke="#213143" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
