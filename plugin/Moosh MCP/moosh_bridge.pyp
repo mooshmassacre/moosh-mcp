@@ -4,7 +4,7 @@ import collections, hashlib, json, os, re, shutil, sys, time, uuid, queue, threa
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION="0.11.0"
+VERSION="0.12.0"
 PORT=5577
 # Private development IDs; obtain registered Plugin IDs before public distribution.
 TIMER_ID=1069781
@@ -555,7 +555,8 @@ def undo_last(doc):
     if undo_marked():   # that was a step by the person: put it back
         doc.DoRedo();c4d.EventAdd()
         raise RuntimeError("Something else changed after the last bridge edit, so nothing was undone; use Cinema 4D Undo manually")
-    LAST_UNDO=None;c4d.EventAdd();return {"undone":True}
+    # Undoing an edit that was already saved leaves Cinema 4D's own mark cleared.
+    doc.SetChanged();LAST_UNDO=None;c4d.EventAdd();return {"undone":True}
 
 def change(doc,obj,fn):
     global LAST_UNDO
@@ -614,7 +615,7 @@ def validate(schema,value,path="arguments"):
 
 # ---- Atomic edit batches ----
 # Only edits that go through change(), so every one of them can be rolled back.
-BATCH_EDITS={"create_entity","set_transform","set_parameters","clone_entity","move_in_hierarchy","create_layer","set_entity_layer","set_layer_flags","set_keyframe","animate_parameter","remove_keyframe","remove_animation_track","add_user_data","remove_user_data","set_mesh","set_mesh_selection","set_material_surface","assign_material","create_render_data","apply_xpresso_graph","remove_entity","send_modeling_command"}
+BATCH_EDITS={"create_entity","set_transform","set_parameters","clone_entity","move_in_hierarchy","create_layer","set_entity_layer","set_layer_flags","set_keyframe","animate_parameter","remove_keyframe","remove_animation_track","add_user_data","remove_user_data","set_mesh","set_mesh_selection","set_material_surface","assign_material","create_render_data","apply_xpresso_graph","remove_entity","send_modeling_command","apply_node_material_graph","set_graph_port","remove_graph_node"}
 REFERENCE=re.compile(r"\$(\d+)((?:\.\w+)+)")
 def resolve_refs(value,results):
     """Replace "$0.id" with field id of the first call's result."""
@@ -629,6 +630,42 @@ def resolve_refs(value,results):
         for part in m.group(2)[1:].split("."):out=out[int(part)] if isinstance(out,list) else out[part]
     except (KeyError,IndexError,ValueError,TypeError):raise ValueError(f"{value}: no such field in that result")
     return out
+
+MATCH_LIMIT=1000
+def batch_candidates(doc,kind):
+    if kind=="materials":return list(doc.GetMaterials())
+    if kind=="layers":return [l for l,_,_ in layers(doc)]
+    found=[o for o,_,_ in hierarchy(doc.GetFirstObject())]
+    return [t for o in found for t in o.GetTags()] if kind=="tags" else found
+def batch_matches(doc,select):
+    """Entities for one for_each. The name is the whole name; * stands for any text."""
+    if not {"name","type_id","ids"}&set(select):raise ValueError("for_each needs name, type_id or ids")
+    found=[obj_only(key) for key in select["ids"]] if "ids" in select else batch_candidates(doc,select.get("kind","objects"))
+    if "name" in select:
+        pattern=re.compile(".*".join(re.escape(part) for part in select["name"].casefold().split("*")),re.S)
+        found=[o for o in found if pattern.fullmatch(o.GetName().casefold())]
+    if "type_id" in select:found=[o for o in found if o.GetType()==select["type_id"]]
+    if not found:raise ValueError("for_each matched nothing: "+json.dumps(select,ensure_ascii=False))
+    if len(found)>MATCH_LIMIT:raise ValueError(f"for_each matched {len(found)} entities; the limit is {MATCH_LIMIT}")
+    return found
+def edit_each(doc,name,select,args):
+    """Run one edit for every match. The target handle is filled in here."""
+    schema=TOOLS[name]["inputSchema"];target=next((k for k in ("ids","id") if k in schema["properties"]),None)
+    if target is None:raise ValueError(f"{name} has no target for for_each")
+    if target in args:raise ValueError(f"for_each fills in {target}; leave it out")
+    found=batch_matches(doc,select)
+    if name=="remove_entity" and select.get("kind","objects")=="objects":   # children go with their parent
+        def inside(o):
+            up=o.GetUp()
+            while up is not None:
+                if any(up==x for x in found):return True
+                up=up.GetUp()
+            return False
+        found=[o for o in found if not inside(o)]
+    names=[o.GetName() for o in found];keys=[handle(o) for o in found]
+    for more in ([{"ids":keys}] if target=="ids" else [{"id":key} for key in keys]):
+        one={**args,**more};validate(schema,one);dispatch(name,one)
+    return {"matched":len(keys),"names":names[:20]}
 
 def apply_edits(calls):
     global BATCHING,LAST_UNDO
@@ -645,12 +682,13 @@ def apply_edits(calls):
             try:
                 args=resolve_refs(call["arguments"],results)
                 args.pop("request_id",None)
-                validate(TOOLS[call["name"]]["inputSchema"],args)
+                each=resolve_refs(call.get("for_each"),results)
+                if each is None:validate(TOOLS[call["name"]]["inputSchema"],args)
                 if call["name"]=="create_render_data" and args.get("activate",True):
                     raise ValueError("Use activate=false for render-data presets in an atomic batch")
                 if call["name"]=="set_mesh_selection" and args.get("activate"):
                     raise ValueError("Editor component activation is not part of atomic batches")
-                results.append(dispatch(call["name"],args))
+                results.append(dispatch(call["name"],args) if each is None else edit_each(doc,call["name"],each,args))
             except Exception as e:
                 failure=f"Edit {i} ({call['name']}) failed: {type(e).__name__}: {e}"
                 break
@@ -1286,6 +1324,32 @@ def save_copy(doc,path):
     if not c4d.documents.SaveDocument(snap,str(path),c4d.SAVEDOCUMENTFLAGS_DONTADDTORECENTLIST,c4d.FORMAT_C4DEXPORT):raise RuntimeError("Save failed")
     if not path.is_file() or path.stat().st_size==0:raise RuntimeError("Saved file not found")
     return {"path":str(path),"size":path.stat().st_size}
+def save_project(doc,p):
+    """Save the open project itself: to its own file, or to a new file that it then becomes."""
+    if p.get("copy"):
+        if "path" not in p:raise ValueError("A copy needs a path")
+        return {**save_copy(doc,scene_path(p["path"])),"copy":True}
+    folder,name=doc.GetDocumentPath(),doc.GetDocumentName()
+    if "path" in p:path=scene_path(p["path"])
+    else:
+        path=Path(folder)/name
+        if not folder or path.suffix.lower()!=".c4d" or not path.parent.is_dir():raise ValueError("This project has no .c4d file yet; give a path")
+    if not os.access(path if path.exists() else path.parent,os.W_OK):raise PermissionError("No permission to write to "+str(path))
+    moved=[]
+    if folder and Path(folder).resolve()!=path.parent.resolve():moved=sorted({t["filename"] for t in scene_textures(doc,False) if is_relative(t.get("filename",""))})
+    renamed="path" in p
+    # Renaming marks the project as changed, so it has to happen before the save.
+    if renamed:doc.SetDocumentPath(str(path.parent));doc.SetDocumentName(path.name)
+    try:
+        if not c4d.documents.SaveDocument(doc,str(path),c4d.SAVEDOCUMENTFLAGS_DONTADDTORECENTLIST,c4d.FORMAT_C4DEXPORT):raise RuntimeError("Save failed")
+        if not path.is_file() or path.stat().st_size==0:raise RuntimeError("Saved file not found")
+    except Exception:
+        if renamed:doc.SetDocumentPath(folder);doc.SetDocumentName(name)
+        doc.SetChanged();raise
+    c4d.EventAdd()
+    out={"path":str(path),"size":path.stat().st_size,"unsaved_changes":bool(doc.GetChanged())}
+    if moved:out.update(relative_textures=moved[:50],note="These textures were found through the old folder; copy them beside the new file.")
+    return out
 # Asset Browser: descriptions are metadata-only; never load content to search.
 # Public 2027 SDK examples/io/asset_metadata.py and asset_types.py describe
 # metadata keys, repository lookup, asset URLs, and insertion/creation APIs.
@@ -2036,24 +2100,40 @@ def material_graph(material,space):
 def graph_nodes(graph):
     import maxon
     return list(graph.GetViewRoot().GetInnerNodes(mask=maxon.NODE_KIND.NODE,includeThis=False))
-def graph_meta(graph,limit=100):
-    return [{"path":str(n.GetPath()),"id":str(n.GetId()),"asset_id":str(n.GetValue("net.maxon.node.attribute.assetid")[0]),
-             "inputs":[str(p.GetId()) for p in n.GetInputs().GetChildren()],
-             "outputs":[str(p.GetId()) for p in n.GetOutputs().GetChildren()]} for n in graph_nodes(graph)[:limit]]
+def graph_meta(graph,limit=100,ports_of=None):
+    """Nodes and their port names. ports_of limits the long port lists to these node paths."""
+    out=[]
+    for n in graph_nodes(graph)[:limit]:
+        entry={"path":str(n.GetPath()),"id":str(n.GetId()),"asset_id":graph_asset_id(n)}
+        if ports_of is None or entry["path"] in ports_of:
+            for key,root in (("inputs",n.GetInputs()),("outputs",n.GetOutputs())):entry[key]=[port_name(p,root,n) for p in root.GetChildren()]
+        out.append(entry)
+    return out
 def find_node(graph,selector):
     matches=[n for n in graph_nodes(graph) if str(n.GetPath())==selector or str(n.GetId())==selector]
     if len(matches)!=1:raise ValueError("Expected unique graph node ID/path")
     return matches[0]
+def child_port(port,name):
+    """The child with this ID, or None. Cinema 4D raises when a missing child is asked whether it is valid."""
+    child=port.FindChild(name)
+    try:return child if child.IsValid() else None
+    except ValueError:return None
 def find_port(node,selector,output=False):
-    """Port ID, or a nested one such as "<texture port>/path"."""
-    port=node.GetOutputs() if output else node.GetInputs()
+    """Port ID with or without the asset ID in front, or a nested one such as "tex0/path"."""
+    root=port=node.GetOutputs() if output else node.GetInputs()
     for part in selector.split("/"):
-        port=port.FindChild(part)
-        if not port.IsValid():raise ValueError(f"Invalid {'output' if output else 'input'} port {selector}")
+        found=child_port(port,part)
+        if port is root and found is None:found=child_port(port,graph_asset_id(node)+"."+part)
+        port=found
+        if port is None:raise ValueError(f"Invalid {'output' if output else 'input'} port {selector}")
     return port
-def port_name(port,root):
+def port_name(port,root,node=None):
+    """Port path. With its node given, the asset ID that starts nearly every port ID is left out."""
     parts=[]
     while port.IsValid() and port!=root:parts.append(str(port.GetId()));port=port.GetParent()
+    if node is not None and parts:
+        prefix=graph_asset_id(node)+".";short=parts[-1][len(prefix):] if parts[-1].startswith(prefix) else ""
+        if short and child_port(root,short) is None:parts[-1]=short
     return "/".join(reversed(parts))
 def graph_value(v):
     import maxon
@@ -2073,12 +2153,12 @@ def graph_detail(graph,limit=50,offset=0,query="",all_ports=False):
     for n in nodes[offset:offset+limit]:
         inputs=n.GetInputs();ports=[]
         for port in inputs.GetInnerNodes(maxon.NODE_KIND.ALL_MASK,False):
-            name=port_name(port,inputs);wires=[]
+            name=port_name(port,inputs,n);wires=[]
             label=graph_label(port)
             if query and query not in (name+" "+label+" "+graph_label(n)).casefold():continue
             for src,_ in port.GetConnections(maxon.PORT_DIR.INPUT):
                 owner=src.GetAncestor(maxon.NODE_KIND.NODE)
-                wires.append({"node":str(owner.GetPath()),"port":port_name(src,owner.GetOutputs())})
+                wires.append({"node":str(owner.GetPath()),"port":port_name(src,owner.GetOutputs(),owner)})
             try:value=graph_value(port.GetPortValue())
             except Exception:value=None
             if value is None and not wires and not all_ports:continue
@@ -2107,11 +2187,12 @@ def set_port(port,value):
     port.SetPortValue(value)
 def graph_transaction(graph,fn):
     import maxon
-    settings=maxon.DataDictionary();settings.Set(maxon.nodes.UndoMode,maxon.nodes.UNDO_MODE.ADD)
+    # ADD opens an undo step of its own. Inside a batch the material's own undo entry restores the graph instead.
+    settings=maxon.DataDictionary();settings.Set(maxon.nodes.UndoMode,maxon.nodes.UNDO_MODE.NONE if BATCHING else maxon.nodes.UNDO_MODE.ADD)
     with graph.BeginTransaction(settings) as txn:
         result=fn()
         txn.Commit()
-    c4d.EventAdd()
+    if not BATCHING:c4d.EventAdd()
     return result
 def graph_label(node):
     import maxon
@@ -2138,6 +2219,7 @@ def graph_inputs(node):
 def graph_space_for(mat,requested=None,engine=None):
     if not isinstance(mat,c4d.BaseMaterial):raise ValueError("Expected material")
     known=node_spaces(mat)
+    requested=next((s for s,key in SPACES.items() if key==requested),requested)
     space=requested or (next((s for s,key in SPACES.items() if key==engine),None) if engine else None)
     if space is None:
         if len(known)!=1:raise ValueError("Select an explicit material node space: "+", ".join(known))
@@ -2226,7 +2308,7 @@ def apply_material_graph(doc,p):
             for port,value in cfg.get("values",{}).items():graph_write_input(find_port(pick(cfg["key"]),port),value,p.get("replace_connections",False))
         for conn in p.get("connections",[]):
             graph_connect(find_port(pick(conn["from"]),conn["out"],True),find_port(pick(conn["to"]),conn["in"]),p.get("replace_connections",False))
-        return {"nodes":graph_meta(graph),"aliases":{k:str(nodes[k].GetPath()) for k in keys},"removed_nodes":removed}
+        return {"nodes":graph_meta(graph,ports_of=None if new else {str(nodes[k].GetPath()) for k in keys}),"aliases":{k:str(nodes[k].GetPath()) for k in keys},"removed_nodes":removed}
     if new:
         # Build detached first: a failed transaction cannot leave an empty material.
         data=graph_transaction(graph,modify)
@@ -2282,7 +2364,6 @@ def set_surface(doc,obj,p):
     vals=surface_values(p)
     spaces=node_spaces(obj)
     if spaces:
-        if BATCHING:raise ValueError("Node-surface changes are graph transactions and cannot run inside apply_edits")
         space=graph_space_for(obj,p.get("space"));graph=material_graph(obj,space)
         if p.get("node"):n=find_node(graph,p["node"])
         else:
@@ -2301,7 +2382,7 @@ def set_surface(doc,obj,p):
             plan[field]=(key,name,port,value)
         def write():
             values=write_ports(graph,{key:(port,value) for key,_,port,value in plan.values()})
-            return {key:{"port":name,"value":values[key]} for key,name,_,_ in plan.values()}
+            return {key:{"port":port_name(port,n.GetInputs(),n),"value":values[key]} for key,_,port,_ in plan.values()}
         applied=change(doc,obj,write) if plan else {}
         return {"updated":bool(applied),"engine":material_engine(obj),"space":space,"node":str(n.GetPath()),"applied":applied,"unsupported":unsupported,"connected":connected}
     if obj.GetType()!=c4d.Mmaterial:
@@ -2655,7 +2736,7 @@ def dispatch(name,p):
         return {"framed":p["command"]}
     if name=="export_scene":return export_scene(doc,p)
     if name=="save_document":
-        return save_copy(doc,scene_path(p["path"]))
+        return save_project(doc,p)
     if name=="merge_scene_file":
         if p.get("trusted") is not True:raise ValueError("Only trusted user-approved files")
         path=scene_path(p["path"],True,IMPORTS)
@@ -3098,7 +3179,7 @@ def dispatch(name,p):
         return graph_meta(graph,min(p.get("limit",100),1000))
     if name=="set_graph_port":
         if p["space"]=="xpresso":return xpresso_write_port(doc,xpresso_tag(obj),p)
-        graph=material_graph(obj,p["space"]);node=find_node(graph,p["node"])
+        graph=material_graph(obj,graph_space_for(obj,p["space"]));node=find_node(graph,p["node"])
         port=find_port(node,p["port"])
         return change(doc,obj,lambda:{"updated":True,**write_ports(graph,{"value":(port,p["value"])},p.get("replace_connection",False))})
     if name=="remove_graph_node":
@@ -3109,7 +3190,7 @@ def dispatch(name,p):
             def remove_xpresso():
                 tag.GetNodeMaster().AddUndo();node.Remove();return {"removed":True}
             return xpresso_edit(doc,tag,remove_xpresso)
-        graph=material_graph(obj,p["space"]);node=find_node(graph,p["node"])
+        graph=material_graph(obj,graph_space_for(obj,p["space"]));node=find_node(graph,p["node"])
         return change(doc,obj,lambda:graph_transaction(graph,lambda:(node.Remove(),{"removed":True})[1]))
     if name=="remove_entity":
         if p.get("confirm") is not True:raise ValueError("Confirm the removal explicitly")

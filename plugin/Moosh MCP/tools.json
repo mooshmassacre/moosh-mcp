@@ -6,7 +6,6 @@
     "inputSchema": {
       "type": "object",
       "properties": {},
-      "required": [],
       "additionalProperties": false
     },
     "write": false,
@@ -22,11 +21,9 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
-      "required": [],
       "additionalProperties": false
     },
     "write": true,
@@ -39,7 +36,6 @@
     "inputSchema": {
       "type": "object",
       "properties": {},
-      "required": [],
       "additionalProperties": false
     },
     "write": false,
@@ -52,7 +48,6 @@
     "inputSchema": {
       "type": "object",
       "properties": {},
-      "required": [],
       "additionalProperties": false
     },
     "write": false,
@@ -102,7 +97,6 @@
           "minimum": 0
         }
       },
-      "required": [],
       "additionalProperties": false
     },
     "write": false,
@@ -115,7 +109,6 @@
     "inputSchema": {
       "type": "object",
       "properties": {},
-      "required": [],
       "additionalProperties": false
     },
     "write": false,
@@ -141,7 +134,6 @@
           "minimum": 0
         }
       },
-      "required": [],
       "additionalProperties": false
     },
     "write": false,
@@ -265,7 +257,6 @@
           "type": "boolean"
         }
       },
-      "required": [],
       "additionalProperties": false
     },
     "write": false,
@@ -278,7 +269,6 @@
     "inputSchema": {
       "type": "object",
       "properties": {},
-      "required": [],
       "additionalProperties": false
     },
     "write": false,
@@ -487,7 +477,6 @@
           "maximum": 1000
         }
       },
-      "required": [],
       "additionalProperties": false
     },
     "write": false,
@@ -704,8 +693,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -757,8 +745,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -773,7 +760,7 @@
   {
     "name": "apply_edits",
     "title": "Apply Edits",
-    "description": "Apply up to 50 edits as one undo step. If any edit fails, all are rolled back. An argument \"$0.id\" is replaced by field id of the result of call 0. Only undoable scene edits are accepted: no Python, renders, files, document switching/settings, editor activation or nested batches. RenderData creation in a batch requires activate=false.",
+    "description": "Apply up to 50 edits as one undo step; much faster than single calls. If any edit fails, all are rolled back. An argument \"$0.id\" is replaced by field id of the result of call 0. for_each runs an edit on every match and fills in its id: {\"name\":\"set_parameters\",\"for_each\":{\"kind\":\"objects\",\"name\":\"Card *\"},\"arguments\":{\"values\":{...}}}. name is the whole name, * is any text; kind defaults to objects; type_id and ids narrow the match. preview adds a picture of the result: viewport is fastest, draft and clay need Redshift. Only undoable scene edits are accepted, node materials included: no Python, renders, files, document switching/settings, editor activation or nested batches. RenderData creation in a batch requires activate=false.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -789,6 +776,33 @@
               },
               "arguments": {
                 "type": "object"
+              },
+              "for_each": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "objects",
+                      "tags",
+                      "materials",
+                      "layers"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "type_id": {
+                    "type": "integer"
+                  },
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "additionalProperties": false
               }
             },
             "required": [
@@ -798,11 +812,19 @@
             "additionalProperties": false
           }
         },
+        "preview": {
+          "type": "string",
+          "enum": [
+            "viewport",
+            "draft",
+            "clay",
+            "render"
+          ]
+        },
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -857,8 +879,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -872,7 +893,7 @@
   {
     "name": "set_parameters",
     "title": "Set Parameters",
-    "description": "Rename an entity and/or set parameters. Keys are symbols (PRIM_CUBE_LEN), numeric IDs or \"ID,ID\". Values: number, boolean, text, [x,y,z] for vectors, \"#RRGGBB\" for colors (converted to the render space; \"screen:#RRGGBB\" for emission that must appear as exactly that color; [r,g,b] is raw render-space), option number or symbol for menus, entity handle for links, list of handles for object lists such as ID_MG_MOTIONGENERATOR_EFFECTORLIST, {\"frame\":n} for times. Font parameters accept the installed font display or PostScript name. Angles are radians, percentages fractions. Returns the values read back. Python-bearing entities require a separate manual local session approval; other code-bearing types remain refused.",
+    "description": "Rename an entity and/or set parameters. Keys are symbols (PRIM_CUBE_LEN), numeric IDs or \"ID,ID\". Values: number, boolean, text, [x,y,z] for vectors, \"#RRGGBB\" for colors (converted to the render space; \"screen:#RRGGBB\" for emission that must appear as exactly that color; [r,g,b] is raw render-space), option number or symbol for menus, entity handle for links, list of handles for object lists such as ID_MG_MOTIONGENERATOR_EFFECTORLIST, {\"frame\":n} for times. Font parameters accept the installed font display or PostScript name. Angles are radians, percentages fractions. Returns the values read back. Entities with code are limited as in create_entity.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -888,8 +909,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -927,8 +947,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -965,8 +984,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -1007,8 +1025,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -1036,8 +1053,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -1071,8 +1087,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -1115,8 +1130,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -1193,11 +1207,9 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
-      "required": [],
       "additionalProperties": false
     },
     "write": true,
@@ -1216,8 +1228,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -1241,8 +1252,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -1263,11 +1273,9 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
-      "required": [],
       "additionalProperties": false
     },
     "write": true,
@@ -1296,7 +1304,6 @@
           "maximum": 200
         }
       },
-      "required": [],
       "additionalProperties": false
     },
     "write": false,
@@ -1361,7 +1368,6 @@
           "maximum": 100
         }
       },
-      "required": [],
       "additionalProperties": false
     },
     "write": false,
@@ -1456,8 +1462,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -1629,8 +1634,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -1663,8 +1667,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -1694,8 +1697,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -1794,8 +1796,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -1827,8 +1828,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -1881,8 +1881,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -1933,8 +1932,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -2021,8 +2019,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -2075,8 +2072,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -2176,8 +2172,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -2242,8 +2237,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -2258,23 +2252,22 @@
   {
     "name": "save_document",
     "title": "Save Document",
-    "description": "Save a copy of the active document to a new .c4d file. Never overwrites an existing path.",
+    "description": "Save the active document. Without path it saves to its own .c4d file, like Save in Cinema 4D. With path it is saved to that new file and stays open as that file. copy=true writes a copy to path and leaves the open document unsaved and unchanged. Never overwrites any other existing file.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string"
         },
+        "copy": {
+          "type": "boolean"
+        },
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
-      "required": [
-        "path"
-      ],
       "additionalProperties": false
     },
     "write": true,
@@ -2297,8 +2290,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -2327,8 +2319,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -2353,8 +2344,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -2378,11 +2368,9 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
-      "required": [],
       "additionalProperties": false
     },
     "write": true,
@@ -2437,7 +2425,6 @@
           "maximum": 200
         }
       },
-      "required": [],
       "additionalProperties": false
     },
     "write": false,
@@ -2460,8 +2447,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -2504,8 +2490,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -2573,8 +2558,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -2613,12 +2597,10 @@
           "enum": [
             "scene",
             "draft"
-          ],
-          "description": "draft: Redshift only. Fewer samples plus denoising, several times faster. The scene keeps its settings."
+          ]
         },
         "clay": {
-          "type": "boolean",
-          "description": "Gray material and neutral light on everything, to judge form. Always uses Redshift; the scene stays unchanged."
+          "type": "boolean"
         },
         "format": {
           "type": "string",
@@ -2671,8 +2653,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -2686,7 +2667,7 @@
   {
     "name": "start_queued_render",
     "title": "Start Queued Render",
-    "description": "Queue an isolated image sequence (PNG by default) or an mp4 video into a new subfolder. Refuses when any other render queue entry is present. passes adds render passes (Redshift AOVs or Standard multi-passes) as one layered 32-bit EXR per frame, or as separate files with separate_passes; \"scene\" keeps the passes already set up in the scene.",
+    "description": "Queue an isolated image sequence (PNG by default) or an mp4 video into a new subfolder. Refuses when any other render queue entry is present. passes work as in start_render.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2711,12 +2692,10 @@
           "enum": [
             "scene",
             "draft"
-          ],
-          "description": "draft: Redshift only. Fewer samples plus denoising, several times faster. The scene keeps its settings."
+          ]
         },
         "clay": {
-          "type": "boolean",
-          "description": "Gray material and neutral light on everything, to judge form. Always uses Redshift; the scene stays unchanged."
+          "type": "boolean"
         },
         "bit_depth": {
           "type": "integer",
@@ -2773,8 +2752,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -2790,7 +2768,7 @@
   {
     "name": "render_to_file_blocking",
     "title": "Render To File Blocking",
-    "description": "Queue a single-frame snapshot and wait on the MCP client for the owned job; Cinema 4D is not intentionally blocked. to_picture_viewer optionally shows the completed still. passes adds render passes (Redshift AOVs or Standard multi-passes) as one layered 32-bit EXR per frame, or as separate files with separate_passes; \"scene\" keeps the passes already set up in the scene.",
+    "description": "Queue a single-frame snapshot and wait on the MCP client for the owned job; Cinema 4D is not intentionally blocked. to_picture_viewer optionally shows the completed still. passes work as in start_render.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2815,12 +2793,10 @@
           "enum": [
             "scene",
             "draft"
-          ],
-          "description": "draft: Redshift only. Fewer samples plus denoising, several times faster. The scene keeps its settings."
+          ]
         },
         "clay": {
-          "type": "boolean",
-          "description": "Gray material and neutral light on everything, to judge form. Always uses Redshift; the scene stays unchanged."
+          "type": "boolean"
         },
         "format": {
           "type": "string",
@@ -2873,8 +2849,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -2931,11 +2906,9 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
-      "required": [],
       "additionalProperties": false
     },
     "write": true,
@@ -2944,7 +2917,7 @@
   {
     "name": "capture_viewport",
     "title": "Capture Viewport",
-    "description": "Fast hardware-preview render through the render camera; view=editor instead approximates the current active editor camera using a detached snapshot and viewport aspect ratio. Returns editor camera, frame bounds and projection metadata when available. Grid, gizmos and HUD cannot be captured with the public Cinema 4D Python SDK. Shows the image in the result. Without directory it is kept in a private preview folder, where only the latest 20 are retained. Without width/height the render or requested editor aspect ratio is kept (longest side 768). The longest side is at most 1024; larger sizes are scaled down with the same proportions.",
+    "description": "Fast hardware-preview render through the render camera; view=editor instead approximates the current active editor camera using a detached snapshot and viewport aspect ratio. Returns editor camera, frame bounds and projection metadata when available. Grid, gizmos and HUD cannot be captured with the public Cinema 4D Python SDK. Image, folder and size work as in render_preview_image.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2974,11 +2947,9 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
-      "required": [],
       "additionalProperties": false
     },
     "write": true,
@@ -2997,8 +2968,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -3022,8 +2992,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -3058,8 +3027,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -3146,8 +3114,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -3242,8 +3209,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -3258,7 +3224,7 @@
   {
     "name": "apply_node_material_graph",
     "title": "Apply Node Material Graph",
-    "description": "Create a Standard/Redshift graph or extend an existing material by id. Existing nodes are referenced by returned path/id, or an unambiguous short asset alias. Transactional additions, port values, wiring and explicit disconnections. Does not replace connected ports unless replace_connections=true. Only known built-in non-script node families accepted.",
+    "description": "Create a Standard/Redshift graph or extend an existing material by id. Existing nodes are referenced by returned path/id, or an unambiguous short asset alias. Ports use the short names of the answer (base_color, tex0/path) or full IDs; ports are listed for new nodes only. Transactional additions, port values, wiring and explicit disconnections. Does not replace connected ports unless replace_connections=true. Only known built-in non-script node families accepted.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3369,11 +3335,9 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
-      "required": [],
       "additionalProperties": false
     },
     "write": true,
@@ -3399,7 +3363,6 @@
           "minimum": 0
         }
       },
-      "required": [],
       "additionalProperties": false
     },
     "write": false,
@@ -3602,8 +3565,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -3660,8 +3622,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -3699,8 +3660,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -3729,8 +3689,7 @@
         "request_id": {
           "type": "string",
           "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+          "maxLength": 128
         }
       },
       "required": [
@@ -3748,7 +3707,6 @@
     "inputSchema": {
       "type": "object",
       "properties": {},
-      "required": [],
       "additionalProperties": false
     },
     "write": false,

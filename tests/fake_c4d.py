@@ -54,6 +54,7 @@ class Document:
     def user_step(self,name):
         """An action the person takes in Cinema 4D."""
         self.StartUndo();self.AddUndo("user",name);self.EndUndo();self.dirty+=1
+    def SetChanged(self):self.changed=True
     def GetActiveRenderData(self):return self.rd
     def GetActiveObject(self):return None
     def GetFirstObject(self):return self.objects[0] if self.objects else None

@@ -38,9 +38,11 @@ CAT=json.loads((ROOT/"plugin/Moosh MCP/tools.json").read_text(encoding="utf-8"))
 WRITES={t["name"] for t in CAT if t["write"]}
 STATE=Path.home()/".moosh-c4d-mcp"
 CONFIG=STATE/"connection.json"
-VERSION="0.11.0"
+VERSION="0.12.0"
 PORT=5577
 PREVIEWS=("render_preview_image","capture_viewport")
+# What apply_edits(preview=...) shows after the edits.
+PICTURES={"viewport":("capture_viewport",{}),"draft":("render_preview_image",{"quality":"draft"}),"clay":("render_preview_image",{"quality":"draft","clay":True}),"render":("render_preview_image",{})}
 # These ask about work of the running session; opening Cinema 4D could not answer them.
 SESSION_ONLY={"get_request_status","list_jobs","get_render_status","get_render_image","get_python_status","cancel_python_job","stop_render"}
 RENDER_FINAL=("finished","stopped","error","error2","removed")
@@ -48,7 +50,7 @@ MAX_IMAGE=4*1024*1024
 CLIENT={"id":uuid.uuid4().hex,"name":"","version":"","pid":os.getpid()}
 # The bridge is local: a configured system proxy must never see the token.
 HTTP=build_opener(ProxyHandler({}))
-server=Server("moosh-mcp",version=VERSION,instructions="Independent local Cinema 4D bridge. A tool call opens Cinema 4D when it is closed. Scene editing is on when the bridge starts, unless the person sets it to read only; full Python needs their approval. Start with get_scene_summary; use apply_edits for several related edits; look at the result with capture_viewport or render_preview_image. After a timeout call get_request_status or list_jobs before repeating anything.")
+server=Server("moosh-mcp",version=VERSION,instructions="Independent local Cinema 4D bridge. A tool call opens Cinema 4D when it is closed. Scene editing is on when the bridge starts, unless the person sets it to read only; full Python needs their approval. Start with get_scene_summary; use apply_edits for several related edits, with for_each to change many entities by name and preview to get a picture in the same answer. Otherwise look at the result with capture_viewport or render_preview_image. Tools that write accept request_id: resending the same ID and arguments returns the first result instead of repeating the edit. After a timeout call get_request_status or list_jobs before repeating anything.")
 
 class Busy(RuntimeError):
     """Cinema 4D did not start the call; nothing was executed."""
@@ -122,10 +124,10 @@ def reporter():
     return report
 
 async def poll(name,args,ready,seconds,interval,describe,report):
-    """Poll a job until ready(status) or the time is up. Returns (done, last status)."""
-    deadline=time.monotonic()+seconds;status=None
+    """Poll a job until ready(status) or the time is up; short jobs are asked about sooner. Returns (done, last status)."""
+    deadline=time.monotonic()+seconds;status=None;pause=min(0.05,interval)
     while time.monotonic()<deadline:
-        await asyncio.sleep(interval)
+        await asyncio.sleep(pause);pause=min(interval,pause*1.6)
         try:status=await asyncio.to_thread(post,name,args)
         except (Busy,Pending):continue
         if ready(status):return True,status
@@ -180,10 +182,28 @@ async def list_tools():
     remember_client()
     return [types.Tool(name=t["name"],title=t["title"],description=t["description"],inputSchema=t["inputSchema"],annotations=types.ToolAnnotations(readOnlyHint=not t["write"],destructiveHint=t["write"],idempotentHint=not t["write"],openWorldHint=False)) for t in visible_catalog()]
 
+def compact(value):
+    """Cut the noise of 32-bit floats (0.6484600901603699); nine digits hold everything Cinema 4D stores in them."""
+    if isinstance(value,float):return float(f"{value:.9g}") if abs(value)<1e4 else value
+    if isinstance(value,dict):return {k:compact(v) for k,v in value.items()}
+    return [compact(v) for v in value] if isinstance(value,list) else value
+def as_text(result):
+    """Answers are read by a model: every space and digit costs time."""
+    return json.dumps(compact(result),ensure_ascii=False,separators=(",",":"))
+
+async def finish_picture(job,report):
+    """Wait for a render and fetch its image. Returns (state, images)."""
+    done,result=await wait_render(job,300,report)
+    if not done:return result,[]
+    info,image=await asyncio.to_thread(load_image,{"job_id":result["job_id"]})
+    return {**result,"shown_size":[info["width"],info["height"]]},[image]
+
 @server.call_tool()
-async def call_tool(name,arguments):
+async def call_tool(name,arguments):return await run_tool(name,arguments)
+async def run_tool(name,arguments):
     remember_client()
     args=dict(arguments or {});report=reporter();images=[]
+    look=args.pop("preview",None) if name=="apply_edits" else None
     rid=args.pop("request_id",None) if name in WRITES else None
     if name=="force_restart_cinema4d":result=await asyncio.to_thread(restart_request,report)
     elif name=="get_render_image":
@@ -195,11 +215,15 @@ async def call_tool(name,arguments):
         result=status or result
         if not done:result={**result,"instruction":"Still running. Poll get_python_status; do not submit a duplicate"}
     if name in PREVIEWS or name=="render_to_file_blocking":
-        done,result=await wait_render(result,300,report)
-        if done:
-            info,image=await asyncio.to_thread(load_image,{"job_id":result["job_id"]});images=[image]
-            result={**result,"shown_size":[info["width"],info["height"]]}
-    return [types.TextContent(type="text",text=json.dumps(result,ensure_ascii=False,indent=2)),*images]
+        result,images=await finish_picture(result,report)
+    if look:
+        # The edits are done: a problem with the picture must not look like a failed edit.
+        try:
+            tool,options=PICTURES[look];job=await asyncio.to_thread(invoke,tool,dict(options),None,600,report)
+            state,images=await finish_picture(job,report)
+            result={**result,"preview":{k:state[k] for k in ("job_id","state","shown_size","instruction") if k in state}}
+        except Exception as exc:result={**result,"preview_error":f"The edits were applied, but there is no picture: {exc}"}
+    return [types.TextContent(type="text",text=as_text(result)),*images]
 
 async def heartbeat():
     """Keeps this client listed in the Cinema 4D panel."""
