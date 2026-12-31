@@ -3257,6 +3257,19 @@ def clock(seconds):
 def bar(fraction):
     if fraction is None:return "[..........]"
     n=int(round(fraction*10));return "["+"#"*n+"."*(10-n)+f"] {int(fraction*100)}%"
+def activity_log_text(limit=100):
+    rows=list(ACTIVITY)[::-1]
+    if limit is not None:rows=rows[:limit]
+    return "\n".join(f"{a['time']}  {a['state']:<9} {a['seconds']:>6.2f}s  {a['name']}"+(f"  {a['detail']}" if a["detail"] else "") for a in rows)
+
+def copy_activity_log():
+    # Local clipboard, only in response to the person's panel button.
+    # Copy all retained Activity entries; never read credentials or files.
+    text=activity_log_text(None)
+    if not text:return False
+    if c4d.CopyStringToClipboard(text) is False:raise RuntimeError("Could not copy activity log")
+    return True
+
 def panel_texts():
     """Status, client, job and log text of the panel."""
     if HTTP:status=f"Running on 127.0.0.1:{PORT}, {clock(time.monotonic()-STARTED)}   |   Edits: {'ON' if WRITE else 'off'}   |   Full Python: {'ON' if PYTHON_ENABLED else 'off'}"
@@ -3270,8 +3283,7 @@ def panel_texts():
     for j in scripts:
         note=(j.get("error") or j["message"]).strip().split("\n")[-1]
         rows.append(f"{bar(j['progress'])} script {j['job_id'][:8]}: {j['state']}, {clock(j.get('elapsed_seconds',0))}"+(f"  {note}" if note else ""))
-    log=[f"{a['time']}  {a['state']:<9} {a['seconds']:>6.2f}s  {a['name']}"+(f"  {a['detail']}" if a["detail"] else "") for a in list(ACTIVITY)[::-1][:100]]
-    return status,"\n".join(clients) or "No client connected","\n".join(rows[::-1]) or "No jobs yet","\n".join(log) or "No activity yet"
+    return status,"\n".join(clients) or "No client connected","\n".join(rows[::-1]) or "No jobs yet",activity_log_text() or "No activity yet"
 
 # ---- Updates: git and tests run in a separate process, never on the main thread ----
 UPDATE_EVERY=24*3600
@@ -3334,11 +3346,12 @@ def update_question(info):
     return f"Install Moosh MCP {info['latest']} (now {info['current']}, commit {info['commit'][:10]})?\n\n"+"\n".join("- "+n for n in notes)+"\n\nIt is tested first and the current version is backed up. Cinema 4D must be restarted afterwards."
 
 class Panel(c4d.gui.GeDialog):
-    STATUS,TOGGLE,ACCESS,CLIENTS_BOX,JOBS_BOX,LOG_BOX,STOP_RENDER,PREVIEWS,UPDATE_TEXT,UPDATE_BUTTON,UPDATE_DAILY,PROFILE_SELECT,CLIENT_SELECT,CLIENT_ADD,CLIENT_COPY,CLIENT_REMOVE,PERSISTENT_ACCESS=range(1001,1018)
+    STATUS,TOGGLE,ACCESS,CLIENTS_BOX,JOBS_BOX,LOG_BOX,STOP_RENDER,PREVIEWS,UPDATE_TEXT,UPDATE_BUTTON,UPDATE_DAILY,PROFILE_SELECT,CLIENT_SELECT,CLIENT_ADD,CLIENT_COPY,CLIENT_REMOVE,PERSISTENT_ACCESS,COPY_LOG=range(1001,1019)
     LEVELS=("Read only","Edit scene","Edit scene + full Python")
     def CreateLayout(self):
         self.SetTitle("Moosh MCP")
         self.shown={}
+        self.copied_until=0.0
         fit=c4d.BFH_SCALEFIT;left=c4d.BFH_LEFT
         self.GroupBegin(0,fit|c4d.BFV_SCALEFIT,1,0);self.GroupBorderSpace(8,8,8,8)
         self.AddStaticText(self.STATUS,fit,name="")
@@ -3368,6 +3381,7 @@ class Panel(c4d.gui.GeDialog):
         for box,title,height in ((self.CLIENTS_BOX,"Connected clients",36),(self.JOBS_BOX,"Jobs",80),(self.LOG_BOX,"Activity",120)):
             self.AddStaticText(0,fit,name=title)
             self.AddMultiLineEditText(box,fit|(c4d.BFV_SCALEFIT if box==self.LOG_BOX else c4d.BFV_FIT),460,height,style)
+        self.AddButton(self.COPY_LOG,left,115,name="⧉ Copy log")
         self.GroupBegin(0,fit,3,1)
         self.AddStaticText(self.UPDATE_TEXT,fit,name="")
         self.AddCheckbox(self.UPDATE_DAILY,left,130,0,"Check daily")
@@ -3395,6 +3409,8 @@ class Panel(c4d.gui.GeDialog):
         self.show(self.PROFILE_SELECT,PROFILE_NAMES.index(PROFILE),lambda v:self.SetInt32(self.PROFILE_SELECT,v))
         self.show(self.PERSISTENT_ACCESS,persistent_python_enabled(),lambda v:self.SetBool(self.PERSISTENT_ACCESS,v))
         self.show("persistent enabled",bool(HTTP and WRITE and python_enabled() and PROFILE=="all"),lambda v:self.Enable(self.PERSISTENT_ACCESS,v))
+        self.show(self.COPY_LOG,"✓ Copied" if time.monotonic()<self.copied_until else "⧉ Copy log",lambda v:self.SetString(self.COPY_LOG,v))
+        self.show("copy log enabled",bool(ACTIVITY),lambda v:self.Enable(self.COPY_LOG,v))
         self.show(self.UPDATE_TEXT,UPDATE["text"],lambda v:self.SetString(self.UPDATE_TEXT,v))
         self.show(self.UPDATE_BUTTON,"Update..." if UPDATE["state"]=="available" else "Check for updates",lambda v:self.SetString(self.UPDATE_BUTTON,v))
         self.show("update enabled",UPDATE["state"] not in ("checking","updating","updated"),lambda v:self.Enable(self.UPDATE_BUTTON,v))
@@ -3432,6 +3448,8 @@ class Panel(c4d.gui.GeDialog):
                     preview=client_config("preview",name)
                     if c4d.gui.QuestionDialog(f"{action.capitalize()} Moosh MCP for {name}?\n\n{preview['path']}\n\nOnly the Moosh MCP entry is changed and the previous configuration is backed up. Reopen the client afterwards."):
                         answer=client_config(action,name);c4d.gui.MessageDialog(answer["message"])
+            elif mid==self.COPY_LOG:
+                if copy_activity_log():self.copied_until=time.monotonic()+2.0
             elif mid==self.STOP_RENDER and self.running_render():stop_owned_render(self.running_render())
             elif mid==self.UPDATE_DAILY:update_settings(daily=bool(self.GetBool(self.UPDATE_DAILY)))
             elif mid==self.UPDATE_BUTTON:
