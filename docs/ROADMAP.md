@@ -1,8 +1,42 @@
 # Roadmap
 
-Moosh MCP prioritizes production reliability, a transparent local bridge and the public Cinema 4D SDK. This is a direction of travel rather than a promise of release dates.
+Moosh MCP should let you direct a scene, not only edit its parameters: describe a look, a light or a movement, see the result, and correct it. It stays local, undoable and built on the public Cinema 4D SDK.
 
-## Near term — reliability and installation
+This is a direction, not a promise of dates. Items marked **prototype first** depend on something that has not been proven yet; they are built only if a small test works.
+
+## 1. Foundations for creative work
+
+Small tools that most of the ideas below need.
+
+- [ ] **Color you can trust:** accept hex and sRGB colors, convert them for the renderer, and read or set the view transform (ACES or neutral).
+- [ ] **Draft and clay renders:** one quality setting for Redshift (samples, denoise, global illumination), and a gray mode that shows only the form.
+- [ ] **Edit many at once:** change several materials, lights or parameters by name in one undo step.
+- [ ] **Building helpers:** a plate with holes, a tube along a path, a lathe profile, SVG import with holes, text on a curved surface, child order and local position on creation, and name suggestions for unknown parameters.
+
+## 2. Look and light
+
+- [ ] **Light director:** place softboxes and strips by intent ("a highlight along the left edge") by calculating where the surface reflects them.
+- [ ] **Material recipes:** brushed metal, glass, neon, plastic and image textures, ready to use; save your own beside them.
+
+## 3. Motion
+
+- [ ] **Motion by intent:** loops with a seamless cycle, a delay per object and named moods, checked for jumps and collisions.
+- [ ] **Fast motion preview:** a short viewport video to judge timing before a final render.
+
+## 4. Production
+
+- [ ] **Smart rendering:** estimate the time before a sequence starts, suggest faster settings with a visual comparison, find broken frames and render only those again.
+- [ ] **Scene review:** find missing textures, intersecting objects, lights without effect and heavy geometry, and offer each fix as an undoable edit.
+- [ ] **Variations at scale:** one scene and a table of colors, texts and formats (16:9, 9:16, 1:1) become named versions, ready to render.
+- [ ] **Visual history:** a thumbnail for each step, with a way back to it from the panel. Stored copies stay local and have a size limit.
+
+## 5. Bigger ideas
+
+- [ ] **From reference to scene** (prototype first): estimate the camera from a picture, block out the volumes, render, compare and refine for a set number of rounds. Needs the light, material and preview tools above.
+- [ ] **Style memory** (prototype first): keep your lighting, palette, layer names and render settings as a local style that can be read, edited and applied to new scenes.
+- [ ] **Bridge to other programs** (prototype first): hand a scene to After Effects or Premiere Pro with its camera, passes and markers.
+
+## Alongside: reliability and installation
 
 - [ ] Complete 0.9.x temporary-scene self-tests inside Cinema 4D 2027 on Apple Silicon.
 - [ ] Validate Windows with NVIDIA GPU and Octane; compare Redshift and Standard render behavior, materials, and asset previews.
@@ -10,9 +44,7 @@ Moosh MCP prioritizes production reliability, a transparent local bridge and the
 - [ ] Ship the macOS installer after end-to-end testing, including standard and custom plugin paths. Add a signed/notarized distribution build when signing infrastructure is available.
 - [ ] Build and test Windows packaging; investigate Intel macOS support where necessary.
 - [ ] Investigate a signed standalone update channel that does not require a Git checkout.
-
-## Next — production tooling
-
+- [ ] Force a really frozen Cinema 4D to restart on macOS and Windows; try opening a closed one on Windows (macOS works).
 - [ ] Expand renderer-aware material editing and graph inspection using verified SDK IDs.
 - [ ] Improve material/asset preview creation, dependency checks, duplicate detection and local catalog publishing.
 - [ ] Improve job diagnostics, render progress, log export and safe recovery without disrupting manual renders.

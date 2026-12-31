@@ -22,6 +22,7 @@ A local Model Context Protocol (MCP) bridge for **Cinema 4D 2027**, connecting C
 - Cameras, takes, render settings, preview images and render jobs.
 - Asset Browser search, insertion and local publishing.
 - Import/export, undoable batch edits and an optional full Python console.
+- Opens Cinema 4D when a tool is called while it is closed.
 - Forced restart when Cinema 4D stops responding, only after you confirm it.
 - Native panel with connection status, access controls, profiles, jobs and copyable activity logs.
 
@@ -109,12 +110,13 @@ The 0.9.1 release passed all 14 offline suites on macOS, Windows and Linux. Auto
 
 ## Roadmap
 
-- **Next:** complete native self-tests on macOS and Windows; validate Octane and Redshift production workflows.
-- **Installation:** validate the native macOS installer end-to-end, then Windows packaging and standalone updates.
-- **Production:** expand renderer-specific material graphs, asset workflows, render diagnostics and recovery.
-- **SDK research:** investigate native integration for exact viewport capture and Picture Viewer history.
+- **Foundations:** reliable color, draft and clay renders, edits to many objects at once.
+- **Look and motion:** lights placed by the reflection you want, material recipes, seamless loops from a short description.
+- **Production:** render time estimates, repair of broken frames, scene review, variations from a table, visual history.
+- **Bigger ideas:** from a reference picture to a scene, style memory, a bridge to After Effects and Premiere Pro.
+- **Alongside:** Windows and Octane validation, installers and standalone updates.
 
-See the [roadmap](docs/ROADMAP.md) for validation gates and planned work. Priorities may change with SDK support and testing.
+See the [roadmap](docs/ROADMAP.md) for the order, the open questions and the validation gates. Priorities may change with SDK support and testing.
 
 ## License
 
