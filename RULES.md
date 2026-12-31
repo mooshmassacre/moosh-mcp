@@ -36,7 +36,7 @@ If `blocked` is set, explain the reason. Do not discard changes or switch branch
 .venv/bin/python update.py apply VERSION --commit COMMIT
 ```
 
-This tests the new version in a temporary folder before it changes anything, then installs the plugin and keeps a backup. Afterwards the person must restart Cinema 4D and reconnect the MCP client. To go back to the version before the last update:
+This tests the new version in a temporary folder before it changes anything, then installs the plugin and keeps a backup. Afterwards the person must restart Cinema 4D and reconnect the MCP client. After an update from the panel, Cinema 4D offers the restart itself; those questions are for the person to answer. To go back to the version before the last update:
 
 ```sh
 .venv/bin/python update.py rollback

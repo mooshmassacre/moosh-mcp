@@ -102,7 +102,7 @@ LEDGER_MAX=300
 BATCHING=False
 DRAINING=False
 PANEL=None
-UPDATE={"state":"idle","text":"","info":None,"checked":None}
+UPDATE={"state":"idle","text":"","info":None,"checked":None,"restart_asked":False}
 
 class JobCancelled(BaseException):
     """Raised inside a console script after a cancel request. Not an Exception, so
@@ -3090,7 +3090,7 @@ def start():
     STARTED=time.monotonic()
     PYTHON_ENABLED=False;PERSISTENT_PYTHON=False;PYTHON_UNTIL=0.0;PYTHON_NAMESPACE.clear()
     with PYTHON_LOCK:PYTHON_JOBS.clear()
-    TOKEN=secrets.token_urlsafe(32);WRITE=False;INSTANCE=uuid.uuid4().hex;HANDLE_MAP.clear();HANDLE_INDEX.clear();LAST_UNDO=None
+    TOKEN=secrets.token_urlsafe(32);WRITE=True;INSTANCE=uuid.uuid4().hex;HANDLE_MAP.clear();HANDLE_INDEX.clear();LAST_UNDO=None
     with LEDGER_LOCK:LEDGER.clear()
     with CLIENTS_LOCK:CLIENTS.clear()
     try:
@@ -3099,11 +3099,11 @@ def start():
         connection_file()
         threading.Thread(target=HTTP.serve_forever,name="MooshMCP",daemon=True).start()
         activity("bridge","started")
-        print("[Moosh MCP] local server started in read-only mode.")
+        print("[Moosh MCP] local server started; scene edits on, full Python off.")
         return True
     except Exception as e:
         if HTTP:HTTP.server_close()
-        HTTP=None;TOKEN=None
+        HTTP=None;TOKEN=None;WRITE=False
         print("[Moosh MCP] failed:",e);return False
 
 def stop():
@@ -3205,6 +3205,16 @@ class Timer(c4d.plugins.MessageData):
         if TEST_RENDER and not TEST_RENDER.step():TEST_RENDER=None
         if HTTP:drain()
         return True
+
+def auto_start(on=None):
+    """Whether the bridge starts together with Cinema 4D. Kept between sessions; on by default."""
+    path=STATE_DIR/"auto-start.json"
+    if on is not None:ensure_state_dir();path.write_text(json.dumps({"on":bool(on)}),encoding="utf-8")
+    try:return json.loads(path.read_text(encoding="utf-8")).get("on") is not False
+    except (OSError,ValueError,AttributeError):return True
+def windowless():
+    """Command line, Team Render and Python-only versions must not take the port of the Cinema 4D on screen."""
+    return c4d.GeGetVersionType() in (c4d.VERSIONTYPE_COMMANDLINE,c4d.VERSIONTYPE_TEAMRENDER_CLIENT,c4d.VERSIONTYPE_TEAMRENDER_SERVER,c4d.VERSIONTYPE_CPYTHON,c4d.VERSIONTYPE_CPYTHON3,c4d.VERSIONTYPE_CINEWARE)
 
 class Start(c4d.plugins.CommandData):
     def Execute(self,doc):return start()
@@ -3329,7 +3339,7 @@ def start_update(info=None):
         try:
             if info:
                 done=updater("apply",info["latest"],"--commit",info["commit"])
-                UPDATE.update(state="updated",text=f"Updated to {done['to']}. Restart Cinema 4D and reconnect the MCP client.")
+                UPDATE.update(state="updated",restart_asked=False,text=f"Updated to {done['to']}. Restart Cinema 4D and reconnect the MCP client.")
             else:
                 found=updater("check");state,text=update_view(found);UPDATE.update(info=found,text=text,state=state)
         except Exception as e:UPDATE.update(state="error",text=f"Update: {e}")
@@ -3344,6 +3354,37 @@ def update_due():
 def update_question(info):
     notes=[n if len(n)<=100 else n[:97]+"..." for n in info["notes"][:12]]
     return f"Install Moosh MCP {info['latest']} (now {info['current']}, commit {info['commit'][:10]})?\n\n"+"\n".join("- "+n for n in notes)+"\n\nIt is tested first and the current version is backed up. Cinema 4D must be restarted afterwards."
+
+SAVE_COMMAND=12098   # Cinema 4D's own Save; it asks for a file name when the project has none
+def restart_due():
+    """True once after each update, so the panel asks by itself only one time."""
+    return UPDATE["state"]=="updated" and not UPDATE["restart_asked"]
+def offer_restart():
+    """Ask to restart now or later. Every changed project is asked about first; nothing is saved before all answers are in."""
+    UPDATE["restart_asked"]=True
+    if not c4d.gui.QuestionDialog("Moosh MCP was updated. Restart Cinema 4D now to use the new version?\n\nChoose No to keep working. The new version is then used the next time Cinema 4D opens."):
+        UPDATE["text"]="Updated. The new version is used the next time Cinema 4D opens."
+        return False
+    if any(j["state"] not in RENDER_FINAL for j in RENDER_JOBS.values()) or c4d.CheckIsRunning(c4d.CHECKISRUNNING_EXTERNALRENDERING):
+        c4d.gui.MessageDialog("A render is running. Restart when it is finished.");return False
+    keep=[]
+    for doc in docs():
+        if not doc.GetChanged():continue
+        answer=c4d.gui.MessageDialog(f'Save the changes to "{doc.GetDocumentName()}" before restarting?\n\nYes: save. No: restart without saving them. Cancel: do not restart.',c4d.GEMB_YESNOCANCEL)
+        if answer==c4d.GEMB_R_YES:keep.append(doc)
+        elif answer!=c4d.GEMB_R_NO:return False
+    front=c4d.documents.GetActiveDocument()
+    for doc in keep:
+        c4d.documents.SetActiveDocument(doc);c4d.CallCommand(SAVE_COMMAND)
+        if doc.GetChanged():break
+    if keep:c4d.documents.SetActiveDocument(front)
+    # Checked again at the end: a client may have edited a project while another one was being saved.
+    unsaved=[doc.GetDocumentName() for doc in keep if doc.GetChanged()]
+    if unsaved:
+        c4d.gui.MessageDialog("Not restarted. These projects still have unsaved changes: "+", ".join(unsaved));return False
+    if not c4d.RestartMe():
+        c4d.gui.MessageDialog("Cinema 4D could not restart itself. Please close and open it by hand.");return False
+    return True
 
 # Status-only highlighting. Messages and paths always keep the normal theme color.
 POSITIVE_STATES={"finished","success","succeeded","complete","completed","ok","done","started"}
@@ -3409,7 +3450,7 @@ class StatusLogArea(c4d.gui.GeUserArea):
                 x+=self.DrawGetTextWidth(part)
 
 class Panel(c4d.gui.GeDialog):
-    STATUS,TOGGLE,ACCESS,CLIENTS_BOX,JOBS_BOX,LOG_BOX,STOP_RENDER,PREVIEWS,UPDATE_TEXT,UPDATE_BUTTON,UPDATE_DAILY,PROFILE_SELECT,CLIENT_SELECT,CLIENT_ADD,CLIENT_COPY,CLIENT_REMOVE,PERSISTENT_ACCESS,COPY_LOG,JOBS_SCROLL,LOG_SCROLL=range(1001,1021)
+    STATUS,TOGGLE,ACCESS,CLIENTS_BOX,JOBS_BOX,LOG_BOX,STOP_RENDER,PREVIEWS,UPDATE_TEXT,UPDATE_BUTTON,UPDATE_DAILY,PROFILE_SELECT,CLIENT_SELECT,CLIENT_ADD,CLIENT_COPY,CLIENT_REMOVE,PERSISTENT_ACCESS,COPY_LOG,JOBS_SCROLL,LOG_SCROLL,AUTO_START=range(1001,1022)
     LEVELS=("Read only","Edit scene","Edit scene + full Python")
     def CreateLayout(self):
         self.SetTitle("Moosh MCP")
@@ -3426,6 +3467,7 @@ class Panel(c4d.gui.GeDialog):
         self.AddButton(self.STOP_RENDER,left,110,name="Stop render")
         self.AddButton(self.PREVIEWS,left,130,name="Show previews")
         self.GroupEnd()
+        self.AddCheckbox(self.AUTO_START,left,330,0,"Start with Cinema 4D")
         self.AddCheckbox(self.PERSISTENT_ACCESS,left,330,0,"Allow Python-bearing scene nodes (session)")
         self.GroupBegin(0,fit,2,1)
         self.AddStaticText(0,left,name="Tool profile")
@@ -3463,12 +3505,14 @@ class Panel(c4d.gui.GeDialog):
         return True
     def InitValues(self):
         self.SetBool(self.UPDATE_DAILY,update_settings()["daily"])
+        self.SetBool(self.AUTO_START,auto_start())
         if not HTTP:profile_settings()
         self.SetInt32(self.CLIENT_SELECT,0)
         self.refresh();self.SetTimer(500);return True
     def Timer(self,msg):
         self.refresh()
-        if update_due():start_update()
+        if restart_due():offer_restart()
+        elif update_due():start_update()
         elif UPDATE["state"]=="idle":UPDATE["text"]=f"Version {VERSION}"
     def show(self,key,value,apply):
         """Touch a gadget only when it changes, so scrolling and open menus survive the timer."""
@@ -3486,8 +3530,8 @@ class Panel(c4d.gui.GeDialog):
         self.show(self.COPY_LOG,"✓ Copied" if time.monotonic()<self.copied_until else "⧉ Copy log",lambda v:self.SetString(self.COPY_LOG,v))
         self.show("copy log enabled",bool(ACTIVITY),lambda v:self.Enable(self.COPY_LOG,v))
         self.show(self.UPDATE_TEXT,UPDATE["text"],lambda v:self.SetString(self.UPDATE_TEXT,v))
-        self.show(self.UPDATE_BUTTON,"Update..." if UPDATE["state"]=="available" else "Check for updates",lambda v:self.SetString(self.UPDATE_BUTTON,v))
-        self.show("update enabled",UPDATE["state"] not in ("checking","updating","updated"),lambda v:self.Enable(self.UPDATE_BUTTON,v))
+        self.show(self.UPDATE_BUTTON,{"available":"Update...","updated":"Restart..."}.get(UPDATE["state"],"Check for updates"),lambda v:self.SetString(self.UPDATE_BUTTON,v))
+        self.show("update enabled",UPDATE["state"] not in ("checking","updating"),lambda v:self.Enable(self.UPDATE_BUTTON,v))
         self.show("access enabled",bool(HTTP),lambda v:self.Enable(self.ACCESS,v))
         self.show("render enabled",self.running_render() is not None,lambda v:self.Enable(self.STOP_RENDER,v))
     def running_render(self):
@@ -3525,10 +3569,12 @@ class Panel(c4d.gui.GeDialog):
             elif mid==self.COPY_LOG:
                 if copy_activity_log():self.copied_until=time.monotonic()+2.0
             elif mid==self.STOP_RENDER and self.running_render():stop_owned_render(self.running_render())
+            elif mid==self.AUTO_START:auto_start(self.GetBool(self.AUTO_START))
             elif mid==self.UPDATE_DAILY:update_settings(daily=bool(self.GetBool(self.UPDATE_DAILY)))
             elif mid==self.UPDATE_BUTTON:
                 info=UPDATE["info"]
-                if UPDATE["state"]!="available":start_update()
+                if UPDATE["state"]=="updated":offer_restart()
+                elif UPDATE["state"]!="available":start_update()
                 elif c4d.gui.QuestionDialog(update_question(info)):start_update(info)
             elif mid==self.PREVIEWS:c4d.storage.ShowInFinder(str(preview_root()),True)
         except Exception as e:c4d.gui.MessageDialog(f"Moosh MCP: {e}")
@@ -3875,6 +3921,7 @@ class SelfTest(c4d.plugins.CommandData):
             set_passes(rd,[],Path("/moosh"),False)
             expect(f"{engine.lower()} passes off",not rd[c4d.RDATA_MULTIPASS_ENABLE] and (engine=="STANDARD" or redshift_post(rd)[c4d.REDSHIFT_RENDERER_AOV_GLOBAL_MODE]==c4d.REDSHIFT_RENDERER_AOV_GLOBAL_MODE_DISABLE))
 def PluginMessage(mid,data):
+    if mid==c4d.C4DPL_PROGRAM_STARTED and not windowless() and auto_start():start()
     if mid in (c4d.C4DPL_END,c4d.C4DPL_ENDACTIVITY,c4d.C4DPL_RELOADPYTHONPLUGINS):
         if PANEL is not None and PANEL.IsOpen():PANEL.Close()
         if HTTP:stop()
@@ -3883,7 +3930,7 @@ def PluginMessage(mid,data):
 if __name__=="__main__":
     c4d.plugins.RegisterMessagePlugin(TIMER_ID,"Moosh MCP Timer",0,Timer())
     # The panel comes last: on "Reload Python Plugins" Cinema 4D refuses IDs it did not know at launch.
-    for pid,name,command,icon_file in [(START_ID,"Moosh MCP: Start (Read Only)",Start(),"start.png"),(STOP_ID,"Moosh MCP: Stop",Stop(),"stop.png"),(WRITE_ID,"Moosh MCP: Toggle Write Access",ToggleWrite(),"write.png"),(TEST_ID,"Moosh MCP: Self Test (Temporary Scene)",SelfTest(),"test.png"),(PYTHON_ID,"Moosh MCP: Toggle Full Python Console",TogglePython(),"console.png"),(PANEL_ID,"Moosh MCP: Panel",PanelCommand(),"start.png")]:
+    for pid,name,command,icon_file in [(START_ID,"Moosh MCP: Start",Start(),"start.png"),(STOP_ID,"Moosh MCP: Stop",Stop(),"stop.png"),(WRITE_ID,"Moosh MCP: Toggle Write Access",ToggleWrite(),"write.png"),(TEST_ID,"Moosh MCP: Self Test (Temporary Scene)",SelfTest(),"test.png"),(PYTHON_ID,"Moosh MCP: Toggle Full Python Console",TogglePython(),"console.png"),(PANEL_ID,"Moosh MCP: Panel",PanelCommand(),"start.png")]:
         icon=c4d.bitmaps.BaseBitmap()
         if icon.InitWith(str(Path(__file__).parent/"res"/icon_file))[0]!=c4d.IMAGERESULT_OK:icon=None
         try:c4d.plugins.RegisterCommandPlugin(pid,name,0,icon,"Local authenticated MCP bridge",command)

@@ -25,6 +25,8 @@ class Node:
         return family[i] if 0<=i<len(family) else None
     def GetNext(self):return self._near(1)
     def GetDown(self):return self.children[0] if self.children else None
+    def GetTags(self):return []
+    def GetFirstShader(self):return None
 class Document:
     """Records undo steps the way the bridge is expected to use them."""
     def __init__(self):self.objects=[];self.steps=[];self.open=None;self.dirty=0
@@ -37,6 +39,10 @@ class Document:
     def GetActiveRenderData(self):return "render data"
     def GetActiveObject(self):return None
     def GetFirstObject(self):return self.objects[0] if self.objects else None
+    def GetMaterials(self):return []
+    def GetLayerObjectRoot(self):return Node()
+    def GetFirstRenderData(self):return None
+    def GetTakeData(self):return None
     def GetDirty(self,_):return self.dirty
 
 def load():

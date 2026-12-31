@@ -42,6 +42,31 @@ class Profiles(unittest.TestCase):
             self.assertFalse(self.p.WRITE)
             self.assertIn("create_entity",{t["name"] for t in server.visible_catalog()})
 
+    def test_start_allows_edits_without_asking_but_not_python(self):
+        asked=[];self.p.c4d.gui.QuestionDialog=lambda text:asked.append(text) or False
+        self.assertTrue(self.p.start());self.addCleanup(self.p.stop)
+        self.assertTrue(self.p.WRITE)
+        self.assertFalse(self.p.PYTHON_ENABLED or self.p.PERSISTENT_PYTHON)
+        self.assertEqual(asked,[])
+
+    def test_read_only_can_still_be_chosen_and_stop_closes_edits(self):
+        self.assertTrue(self.p.start());self.addCleanup(self.p.stop)
+        self.p.set_write(False);self.assertFalse(self.p.WRITE)
+        self.p.stop();self.assertFalse(self.p.WRITE)
+
+    def test_failed_start_leaves_edits_off(self):
+        with mock.patch.object(self.p,"BridgeServer",side_effect=OSError("port in use")):
+            self.assertFalse(self.p.start())
+        self.assertFalse(self.p.WRITE)
+
+    def test_inspect_profile_still_blocks_edits_after_start(self):
+        self.p.profile_settings("inspect")
+        self.assertTrue(self.p.start());self.addCleanup(self.p.stop)
+        with mock.patch.object(self.p,"dispatch") as dispatch:
+            with self.assertRaisesRegex(RuntimeError,"disabled by the inspect profile"):
+                server.invoke("create_entity",{"name":"A","kind":"cube"})
+            dispatch.assert_not_called()
+
     def test_queued_request_rechecked_when_profile_changes(self):
         self.p.PROFILE="all"
         pending=self.p.submit("create_entity",{"kind":"cube","name":"A"},"queued-12345")

@@ -7,11 +7,11 @@ Open **Extensions > Moosh MCP > Moosh MCP: Panel**. It starts and stops the brid
 
 | Access level | Allows |
 |---|---|
-| Read only (default) | Inspecting scenes, materials, textures and jobs |
-| Edit scene | Editing, saving copies and rendering; Cinema 4D asks for confirmation |
-| Edit scene + full Python | Also running Python with the rights of Cinema 4D; a second confirmation |
+| Read only | Inspecting scenes, materials, textures and jobs |
+| Edit scene (default) | Editing, saving copies and rendering |
+| Edit scene + full Python | Also running Python with the rights of Cinema 4D; Cinema 4D asks for confirmation |
 
-Access falls back to read only whenever the bridge starts. The **Tool profile** narrows the advertised tools and is enforced by the bridge. Changing profiles revokes edit and console permission; reconnect MCP clients to refresh their tool list.
+The bridge starts together with Cinema 4D; clear **Start with Cinema 4D** in the panel to start it by hand. It starts with scene edits on and full Python off, so any connected client can change the open scene. To prevent that, set the access level to read only in the panel; turning edits back on asks for confirmation. A restart of the bridge returns to the default. The **Tool profile** narrows the advertised tools and is enforced by the bridge. Changing profiles revokes edit and console permission; reconnect MCP clients to refresh their tool list.
 
 The panel can install, copy, or remove the Moosh MCP configuration for Codex, Claude Code and Claude Desktop. Installation/removal requires local approval and backs up the client's previous configuration. The copied configuration has no session token.
 
@@ -43,7 +43,7 @@ Renders use a snapshot of the scene and never touch queue entries they did not c
 ## Updates
 The panel shows when a newer version tag (`v1.2.3`) exists in the git remote this clone came from, and lists what changed. It looks when the panel first opens and then once a day; clear **Check daily** to look only on demand. Nothing is installed without your click and confirmation.
 
-An update first checks out the exact version and runs all offline tests using a separate candidate Python environment, leaving the current environment unchanged. Only if they pass does it move `main` forward and atomically install the plugin, with backups and a rollback record. New client sessions use the tested runtime. The existing environment is preserved; the first migration from 0.7.0 uses the old updater unless installed manually. Then restart Cinema 4D and reconnect the MCP client. The clone must be on `main` without uncommitted changes; otherwise the panel says so and changes nothing. Git uses the login already set up on your computer.
+An update first checks out the exact version and runs all offline tests using a separate candidate Python environment, leaving the current environment unchanged. Only if they pass does it move `main` forward and atomically install the plugin, with backups and a rollback record. New client sessions use the tested runtime. The existing environment is preserved; the first migration from 0.7.0 uses the old updater unless installed manually. The panel then asks whether to restart Cinema 4D now. If you say yes, it asks for each project with unsaved changes whether to save it; cancelling any of these questions, or a save that fails, stops the restart. If you say no, the new version is used the next time you open Cinema 4D. Reconnect the MCP client afterwards. The clone must be on `main` without uncommitted changes; otherwise the panel says so and changes nothing. Git uses the login already set up on your computer.
 
 ```sh
 .venv/bin/python update.py check
@@ -69,7 +69,7 @@ The bridge listens only on 127.0.0.1:5577, uses a new token per session in a pri
 ## Tests
 ```sh
 .venv/bin/python tests/run_offline.py    # all offline suites, including catalog and regression tests
-.venv/bin/python tests/smoke.py          # live, with the bridge running; read-only
+.venv/bin/python tests/smoke.py          # live, with the bridge running; reads only
 ```
 
 **Moosh MCP: Self Test (Temporary Scene)** runs inside Cinema 4D with the bridge stopped. It creates every object kind and checks edits, rollback, materials, animation, modeling, every file format and small renders in a temporary scene. It writes `self-test.json` and `self-test-render.json` to `~/.moosh-c4d-mcp`. Version 0.7.0 passed all 336 checks and 8 renders on macOS. Version 0.8.0 passed all 10 offline suites and was connected to Cinema 4D 2027.1.1 on Apple Silicon for read-only smoke checks; the full live self-test remains pending. See [production validation checklist](VALIDATION.md).

@@ -45,7 +45,7 @@ MAX_IMAGE=4*1024*1024
 CLIENT={"id":uuid.uuid4().hex,"name":"","version":"","pid":os.getpid()}
 # The bridge is local: a configured system proxy must never see the token.
 HTTP=build_opener(ProxyHandler({}))
-server=Server("moosh-mcp",version=VERSION,instructions="Independent local Cinema 4D bridge. Start the plugin in Cinema 4D. Editing requires manual write access. Start with get_scene_summary; use apply_edits for several related edits; look at the result with capture_viewport or render_preview_image. After a timeout call get_request_status or list_jobs before repeating anything.")
+server=Server("moosh-mcp",version=VERSION,instructions="Independent local Cinema 4D bridge. Start the plugin in Cinema 4D. Scene editing is on when the bridge starts, unless the person sets it to read only; full Python needs their approval. Start with get_scene_summary; use apply_edits for several related edits; look at the result with capture_viewport or render_preview_image. After a timeout call get_request_status or list_jobs before repeating anything.")
 
 class Busy(RuntimeError):
     """Cinema 4D did not start the call; nothing was executed."""
@@ -54,7 +54,7 @@ class Pending(RuntimeError):
 
 def post(name,args,rid=None,timeout=12):
     try:conf=json.loads(CONFIG.read_text(encoding="utf-8"))
-    except FileNotFoundError:raise RuntimeError("Start Moosh MCP (Read Only) in Cinema 4D first") from None
+    except FileNotFoundError:raise RuntimeError("Start Moosh MCP in Cinema 4D first") from None
     if conf.get("host")!="127.0.0.1" or conf.get("port")!=PORT:raise RuntimeError("Unexpected endpoint")
     body={"name":name,"arguments":args,"client":CLIENT}
     if rid:body["request_id"]=rid
@@ -63,7 +63,7 @@ def post(name,args,rid=None,timeout=12):
         with HTTP.open(req,timeout=timeout) as res:status,raw=res.status,res.read()
     except HTTPError as exc:status,raw=exc.code,exc.read()
     except URLError as exc:
-        if isinstance(exc.reason,ConnectionRefusedError):raise RuntimeError("Cinema 4D is not listening. Open it and run Moosh MCP: Start (Read Only).") from None
+        if isinstance(exc.reason,ConnectionRefusedError):raise RuntimeError("Cinema 4D is not listening. Open it and run Moosh MCP: Start.") from None
         raise Pending(str(exc.reason)) from None
     except OSError as exc:raise Pending(str(exc) or type(exc).__name__) from None
     try:answer=json.loads(raw)

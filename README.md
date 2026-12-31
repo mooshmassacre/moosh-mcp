@@ -66,8 +66,8 @@ The installer discovers Cinema 4D's preferences folder and backs up an existing 
 ## Connect and use
 
 1. Restart Cinema 4D and open **Extensions → Moosh MCP → Moosh MCP: Panel**.
-2. Start the bridge; choose **Install** for Codex, Claude Code or Claude Desktop from the panel. Restart the client or open a new session.
-3. Select your access level: read only (default), edit scene or full Python. Edit and full Python require local confirmation each session.
+2. The bridge starts together with Cinema 4D; choose **Install** for Codex, Claude Code or Claude Desktop from the panel. Restart the client or open a new session.
+3. Scene edits are on by default. Select read only in the panel to prevent them; full Python requires local confirmation each session.
 
 Manual MCP client setup:
 
@@ -80,7 +80,7 @@ On Windows, use `.venv\Scripts\python.exe` and absolute paths.
 
 ## Updates & safety
 
-Use **Check for updates** in the panel. Updates validate the tagged version in an isolated environment and back up the previous plugin before installation. Restart Cinema 4D and reconnect after updating.
+Use **Check for updates** in the panel. Updates validate the tagged version in an isolated environment and back up the previous plugin before installation. The panel then offers to restart Cinema 4D and to save your open projects. Reconnect the client afterwards.
 
 The bridge binds to localhost and authenticates requests with a per-session token. Full Python is **not a sandbox** and can access the filesystem/network with Cinema 4D's permissions. Python-bearing scene nodes require a separate session approval and may execute later from saved scenes. Only enable those capabilities for trusted clients.
 
