@@ -4,7 +4,7 @@ import collections, hashlib, json, os, re, shutil, sys, time, uuid, queue, threa
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION="0.6.0"
+VERSION="0.7.0"
 PORT=5577
 # Private development IDs; obtain registered Plugin IDs before public distribution.
 TIMER_ID=1069781
@@ -49,6 +49,7 @@ LEDGER_MAX=300
 BATCHING=False
 DRAINING=False
 PANEL=None
+UPDATE={"state":"idle","text":"","info":None,"checked":None}
 
 class JobCancelled(BaseException):
     """Raised inside a console script after a cancel request. Not an Exception, so
@@ -401,7 +402,7 @@ def validate(schema,value,path="arguments"):
 
 # ---- Atomic edit batches ----
 # Only edits that go through change(), so every one of them can be rolled back.
-BATCH_EDITS={"create_entity","set_transform","set_parameters","clone_entity","move_in_hierarchy","create_layer","set_entity_layer","set_layer_flags","set_document_settings","set_keyframe","remove_keyframe","remove_animation_track","add_user_data","remove_user_data","set_mesh","set_mesh_selection","set_material_surface","assign_material","create_render_data","apply_xpresso_graph","remove_entity","send_modeling_command"}
+BATCH_EDITS={"create_entity","set_transform","set_parameters","clone_entity","move_in_hierarchy","create_layer","set_entity_layer","set_layer_flags","set_document_settings","set_keyframe","animate_parameter","remove_keyframe","remove_animation_track","add_user_data","remove_user_data","set_mesh","set_mesh_selection","set_material_surface","assign_material","create_render_data","apply_xpresso_graph","remove_entity","send_modeling_command"}
 REFERENCE=re.compile(r"\$(\d+)((?:\.\w+)+)")
 def resolve_refs(value,results):
     """Replace "$0.id" with field id of the first call's result."""
@@ -577,6 +578,203 @@ def describe(obj,limit=250,offset=0,query="",values=False):
     return out,matched
 
 # ---- Scene inspection ----
+# ---- Animation ----
+EASINGS={"linear":(1/3,1/3,2/3,2/3),"ease_in":(.42,0,1,1),"ease_out":(0,0,.58,1),"ease_in_out":(.42,0,.58,1),"overshoot":(.34,1.56,.64,1),"anticipate":(.36,0,.66,-.56)}
+LOOPS={"off":"CLOOP_OFF","constant":"CLOOP_CONSTANT","continue":"CLOOP_CONTINUE","repeat":"CLOOP_REPEAT","offset_repeat":"CLOOP_OFFSETREPEAT","oscillate":"CLOOP_OSCILLATE"}
+CHANNEL_IDS={"position":"ID_BASEOBJECT_REL_POSITION","rotation":"ID_BASEOBJECT_REL_ROTATION","scale":"ID_BASEOBJECT_REL_SCALE"}
+def channel_ids(channel):
+    """DescID parts of "position" or "position.x"."""
+    group,_,axis=channel.partition(".")
+    return [getattr(c4d,CHANNEL_IDS[group])]+([getattr(c4d,"VECTOR_"+axis.upper())] if axis else [])
+def easing_curve(value):
+    """None (Cinema 4D default), "step", or four cubic-bezier numbers."""
+    if value is None or value=="step":return value
+    curve=EASINGS[value] if isinstance(value,str) else tuple(value)
+    if len(curve)!=4 or not all(math.isfinite(x) for x in curve) or not (0<=curve[0]<=1 and 0<=curve[2]<=1):raise ValueError("easing needs four numbers x1,y1,x2,y2 with x between 0 and 1")
+    return curve
+def ease_segment(curve,left,right,shape):
+    """Shape the segment between two keys only; the far tangents of both keys stay as they are."""
+    if shape=="step":left.SetInterpolation(curve,c4d.CINTERPOLATION_STEP);return
+    x1,y1,x2,y2=shape
+    seconds=right.GetTime().Get()-left.GetTime().Get();rise=right.GetValue()-left.GetValue()
+    left.SetInterpolation(curve,c4d.CINTERPOLATION_SPLINE)
+    for key in (left,right):
+        for bit in (c4d.NBIT_CKEY_AUTO,c4d.NBIT_CKEY_CLAMP):key.ChangeNBit(bit,c4d.NBITCONTROL_CLEAR)
+        key.ChangeNBit(c4d.NBIT_CKEY_BREAK,c4d.NBITCONTROL_SET)
+    left.SetTimeRight(curve,c4d.BaseTime(seconds*x1));left.SetValueRight(curve,rise*y1)
+    right.SetTimeLeft(curve,c4d.BaseTime(-seconds*(1-x2)));right.SetValueLeft(curve,-rise*(1-y2))
+
+def animate(doc,obj,ids,keys,easing=None,before=None,after=None,replace=False):
+    """Key one parameter of any entity. A vector or color is keyed on its three components."""
+    if is_scripted(obj):raise PermissionError("Parameters of Python-bearing entities are not editable here")
+    did,bc=find_param(obj,ids)
+    if bc is not None and bc.GetInt32(c4d.DESC_ANIMATE,c4d.DESC_ANIMATE_ON)==c4d.DESC_ANIMATE_OFF:raise ValueError("This parameter cannot be animated")
+    fps=doc.GetFps();keys=sorted(keys,key=lambda k:k["frame"])
+    if len({k["frame"] for k in keys})!=len(keys):raise ValueError("Two keys share a frame")
+    default=easing_curve(easing);shapes=[easing_curve(k["easing"]) if "easing" in k else default for k in keys]
+    values=[convert(obj,did,bc,k["value"]) for k in keys]
+    if isinstance(values[0],c4d.Vector):
+        parts=[(c4d.DescID(did[0],c4d.DescLevel(axis,c4d.DTYPE_REAL,0)),[getattr(v,name) for v in values]) for axis,name in ((c4d.VECTOR_X,"x"),(c4d.VECTOR_Y,"y"),(c4d.VECTOR_Z,"z"))]
+    elif isinstance(values[0],(bool,int,float)):parts=[(did,values)]
+    else:raise ValueError("Only numbers, switches, vectors and colors can be keyed")
+    def write():
+        held=False
+        for part,series in parts:
+            track=obj.FindCTrack(part)
+            if track is None:
+                track=c4d.CTrack(obj,part);obj.InsertTrackSorted(track);doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,track)
+            else:doc.AddUndo(c4d.UNDOTYPE_CHANGE,track)
+            curve=track.GetCurve();held=track.GetTrackCategory()!=c4d.CTRACK_CATEGORY_VALUE
+            if replace:curve.FlushKeys()
+            for k,value in zip(keys,series):
+                tm=c4d.BaseTime(k["frame"],fps);found=curve.FindKey(tm)
+                if found:key=found["key"]
+                else:
+                    made=curve.AddKey(tm)
+                    if not made:raise RuntimeError("Cinema 4D refused the key")
+                    key=made["key"];curve.SetKeyDefault(doc,made["nidx"])
+                if held:key.SetGeData(curve,int(value))
+                else:key.SetValue(curve,float(value))
+            if not held:
+                for k,shape in zip(keys,shapes):   # shape each segment that starts at a given key
+                    at=curve.FindKey(c4d.BaseTime(k["frame"],fps))["idx"]
+                    if shape is not None and at+1<curve.GetKeyCount():ease_segment(curve,curve.GetKey(at),curve.GetKey(at+1),shape)
+            if before:track.SetBefore(getattr(c4d,LOOPS[before]))
+            if after:track.SetAfter(getattr(c4d,LOOPS[after]))
+        obj.Message(c4d.MSG_UPDATE)
+        out={"id":handle(obj),"parameter":ids,"tracks":len(parts),"keys":len(keys)}
+        if held:out["note"]="This parameter has no curve: values are held until the next key"
+        return out
+    return change(doc,obj,write)
+
+def key_view(curve,i,fps,category):
+    key=curve.GetKey(i);names={c4d.CINTERPOLATION_LINEAR:"linear",c4d.CINTERPOLATION_SPLINE:"spline",c4d.CINTERPOLATION_STEP:"step"}
+    if category!=c4d.CTRACK_CATEGORY_VALUE:return {"frame":key.GetTime().GetFrame(fps),"value":json_value(key.GetGeData()),"interpolation":"step"}
+    return {"frame":key.GetTime().GetFrame(fps),"value":key.GetValue(),"interpolation":names.get(key.GetInterpolation(),"unknown")}
+
+# ---- Modeling ----
+COPY_COMMANDS=("make_editable","current_state","connect")
+SELECTION_MODES={"points":"MODELINGCOMMANDMODE_POINTSELECTION","edges":"MODELINGCOMMANDMODE_EDGESELECTION","polygons":"MODELINGCOMMANDMODE_POLYGONSELECTION"}
+SELECTIONS={"points":"GetPointS","edges":"GetEdgeS","polygons":"GetPolygonS"}
+INSET_TOOL,BEVEL_TOOL=450000004,431000015
+def model_settings(command,p):
+    """Command ID, settings and the component kind the command insists on, if any."""
+    bc=c4d.BaseContainer()
+    def put(**values):
+        for key,value in values.items():bc[getattr(c4d,"MDATA_"+key)]=value
+    if command=="subdivide":put(SUBDIVIDE_HYPER=bool(p.get("smooth",False)),SUBDIVIDE_SUB=p.get("levels",1));return c4d.MCOMMAND_SUBDIVIDE,bc,None
+    if command=="optimize":
+        put(OPTIMIZE_TOLERANCE=float(p.get("tolerance",0.01)),OPTIMIZE_POINTS=True,OPTIMIZE_POLYGONS=True,OPTIMIZE_UNUSEDPOINTS=True);return c4d.MCOMMAND_OPTIMIZE,bc,None
+    if command=="mirror":
+        axis={"x":0,"y":1,"z":2}[p.get("axis","x")];normal=[0.0,0.0,0.0];normal[axis]=1.0
+        put(MIRROR_POINT=c4d.Vector(*(n*p.get("offset",0.0) for n in normal)),MIRROR_VECTOR=c4d.Vector(*normal),MIRROR_DUPLICATE=True,MIRROR_WELD=True,MIRROR_TOLERANCE=float(p.get("tolerance",0.01)));return c4d.MCOMMAND_MIRROR,bc,None
+    if command=="extrude":
+        put(EXTRUDE_OFFSET=float(p.get("offset",0.0)),EXTRUDE_PRESERVEGROUPS=p.get("group",True),EXTRUDE_ANGLE=math.pi);return c4d.ID_MODELING_EXTRUDE_TOOL,bc,"polygons"
+    if command=="inset":
+        put(EXTRUDEINNER_OFFSET=float(p.get("offset",0.0)),EXTRUDEINNER_PRESERVEGROUPS=p.get("group",True));return INSET_TOOL,bc,"polygons"
+    if command=="bevel":
+        put(BEVEL_MASTER_MODE=c4d.MDATA_BEVEL_MASTER_MODE_CHAMFER,BEVEL_OFFSET_MODE=c4d.MDATA_BEVEL_OFFSET_MODE_FIXED,BEVEL_RADIUS=float(p.get("offset",0.0)),BEVEL_SUB=p.get("levels",0),BEVEL_LIMIT=True);return BEVEL_TOOL,bc,None
+    return getattr(c4d,{"triangulate":"MCOMMAND_TRIANGULATE","untriangulate":"MCOMMAND_UNTRIANGULATE","reverse_normals":"MCOMMAND_REVERSENORMALS","align_normals":"MCOMMAND_ALIGNNORMALS","split":"MCOMMAND_SPLIT","disconnect":"MCOMMAND_DISCONNECT","delete":"MCOMMAND_DELETE","melt":"MCOMMAND_MELT"}[command]),bc,None
+
+def model_copy(doc,obj,command,name):
+    """Editable result as a new object. It is computed in the scene itself: an auxiliary document would drop material links."""
+    def make():
+        source=obj
+        if command=="make_editable":source=obj.GetClone();doc.InsertObject(source,None,obj)
+        try:
+            cmd={"make_editable":c4d.MCOMMAND_MAKEEDITABLE,"current_state":c4d.MCOMMAND_CURRENTSTATETOOBJECT,"connect":c4d.MCOMMAND_JOIN}[command]
+            result=c4d.utils.SendModelingCommand(command=cmd,list=[source],mode=c4d.MODELINGCOMMANDMODE_ALL,bc=c4d.BaseContainer(),doc=doc)
+        finally:
+            if source is not obj and alive(source) and source.GetDocument() is not None:source.Remove()
+        if not isinstance(result,list) or not result:raise RuntimeError("No editable result")
+        for item in result:
+            if item.GetDocument() is None:doc.InsertObject(item,None,obj)
+            if name:item.SetName(name[:128])
+            doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,item)
+        return [meta(item,kind="object") for item in result]
+    return change(doc,None,make)
+
+def model_edit(doc,obj,command,p):
+    if not isinstance(obj,c4d.PolygonObject):raise ValueError(f"{command} needs an editable polygon object; run make_editable first and use the ID it returns")
+    if command in ("extrude","inset","bevel") and not p.get("offset"):raise ValueError(f"{command} needs a nonzero offset")
+    scope=p.get("selection","all")
+    if command in ("split","disconnect","delete","melt") and scope=="all":raise ValueError(f"{command} works on a component selection; use set_mesh_selection and pass selection")
+    if command=="melt" and scope=="polygons" or command in ("split","disconnect") and scope!="polygons":raise ValueError(f"{command} does not support selection {scope}")
+    cid,bc,needs=model_settings(command,p)
+    if command=="bevel" and scope=="all":needs="edges"
+    if needs and scope not in ("all",needs) :raise ValueError(f"{command} works on {needs}")
+    if scope!="all" and getattr(obj,SELECTIONS[scope])().GetCount()==0:raise ValueError(f"No {scope} are selected; use set_mesh_selection first")
+    def run():
+        kept=None;before=(obj.GetPointCount(),obj.GetPolygonCount())
+        if scope=="all" and needs:   # these tools only see selected components
+            chosen=getattr(obj,SELECTIONS[needs])();kept=chosen.GetClone();chosen.DeselectAll()
+            if needs=="polygons":chosen.SelectAll(obj.GetPolygonCount()-1)
+            else:
+                for i,poly in enumerate(obj.GetAllPolygons()):
+                    for side in range(4):
+                        if side!=2 or poly.c!=poly.d:chosen.Select(i*4+side)
+        mode=getattr(c4d,SELECTION_MODES[needs or scope]) if (needs or scope!="all") else c4d.MODELINGCOMMANDMODE_ALL
+        result=c4d.utils.SendModelingCommand(command=cid,list=[obj],mode=mode,bc=bc,doc=doc)
+        if not result:raise RuntimeError(f"Cinema 4D could not apply {command} to this mesh")
+        if kept is not None:getattr(obj,SELECTIONS[needs])().DeselectAll()
+        obj.Message(c4d.MSG_UPDATE)
+        out={**meta(obj,kind="object"),"points":obj.GetPointCount(),"polygons":obj.GetPolygonCount(),"points_before":before[0],"polygons_before":before[1]}
+        if isinstance(result,list):
+            for item in result:
+                if item.GetDocument() is None:doc.InsertObject(item,None,obj)
+                if p.get("name"):item.SetName(p["name"][:128])
+                doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,item)
+            out["created"]=[meta(item,kind="object") for item in result]
+        return out
+    return change(doc,obj,run)
+
+# ---- 3D file formats ----
+IMPORTS=(".c4d",".fbx",".obj",".abc",".usd",".usda",".usdc",".usdz",".gltf",".glb",".stl")
+EXPORTS={".fbx":"FORMAT_FBX_EXPORT",".obj":"FORMAT_OBJ2EXPORT",".abc":"FORMAT_ABCEXPORT",".usda":"FORMAT_USDEXPORT",".usdc":"FORMAT_USDEXPORT",".usdz":"FORMAT_USDEXPORT",".gltf":"FORMAT_GLTFEXPORT",".glb":"FORMAT_GLTFEXPORT",".stl":"FORMAT_STL_EXPORT"}
+USD_ASCII,USD_BINARY,USD_CURRENT,USD_MANUAL,GLTF_TEXT,GLTF_BINARY=1003,1004,1040,1044,1028,1029
+def export_options(ext,start,end,fps):
+    """Settings the exporter needs so that the file really is what its extension says."""
+    animated=start is not None
+    if ext in (".glb",".gltf"):return {"GLTFEXPORTER_FILEFORMAT":GLTF_BINARY if ext==".glb" else GLTF_TEXT,"GLTFEXPORTER_PSRANIMATIONS":animated,"GLTFEXPORTER_MORPHANIMATIONS":animated}
+    if ext.startswith(".usd"):
+        out={"USDEXPORTER_FILEFORMAT":USD_ASCII if ext==".usda" else USD_BINARY,"USDEXPORTER_ZIP":ext==".usdz","USDEXPORTER_ANIMATION_FRAMES":USD_MANUAL if animated else USD_CURRENT}
+        if animated:out.update(USDEXPORTER_ANIMATION_TIMEFROM=c4d.BaseTime(start,fps),USDEXPORTER_ANIMATION_TIMETO=c4d.BaseTime(end,fps))
+        return out
+    if ext==".abc":return {"ABCEXPORT_SELECTION_ONLY":False,"ABCEXPORT_SPLINES":True,"ABCEXPORT_FRAME_START":start,"ABCEXPORT_FRAME_END":end}
+    if ext==".fbx":return {"FBXEXPORT_SELECTION_ONLY":False,"FBXEXPORT_TRACKS":animated,"FBXEXPORT_BAKE_ALL_FRAMES":False}
+    return {}
+def export_scene(doc,p):
+    path=Path(p["path"]).expanduser();ext=path.suffix.lower()
+    if not path.is_absolute() or ext not in EXPORTS:raise ValueError("Expected an absolute path ending in "+", ".join(EXPORTS))
+    path=path.resolve()
+    if not path.parent.is_dir():raise ValueError("The destination folder does not exist")
+    taken=[f.name for f in (path,*([path.with_suffix(".mtl")] if ext==".obj" else [])) if f.exists()]
+    if taken:raise ValueError("Existing files are never overwritten: "+", ".join(taken))
+    fps=doc.GetFps();now=doc.GetTime().GetFrame(fps);start=end=None
+    if p.get("animation"):
+        start,end=p.get("start",doc.GetMinTime().GetFrame(fps)),p.get("end",doc.GetMaxTime().GetFrame(fps))
+        if start>end or end-start>10000:raise ValueError("Invalid or oversized frame range")
+        if ext in (".obj",".stl"):raise ValueError(f"{ext} export is a single frame; use abc, fbx, usd or gltf for animation")
+    options=export_options(ext,start,end,fps)
+    if ext==".abc" and start is None:options.update(ABCEXPORT_FRAME_START=now,ABCEXPORT_FRAME_END=now)
+    source=doc
+    if p.get("ids"):
+        source=c4d.documents.IsolateObjects(doc,[obj_only(i) for i in p["ids"]])
+        if source is None:raise RuntimeError("Could not isolate the given objects")
+        source.SetFps(fps);source.SetMinTime(doc.GetMinTime());source.SetMaxTime(doc.GetMaxTime());source.SetTime(doc.GetTime())
+    fid=getattr(c4d,EXPORTS[ext]);plugin=c4d.plugins.FindPlugin(fid,c4d.PLUGINTYPE_SCENESAVER);box={}
+    if plugin is None or not plugin.Message(c4d.MSG_RETRIEVEPRIVATEDATA,box) or "imexporter" not in box:raise RuntimeError(f"The {ext} exporter is not available")
+    exporter=box["imexporter"];previous={}
+    earlier=set(path.parent.iterdir())
+    try:
+        for key,value in options.items():   # these are the user's own export preferences: restored below
+            pid=getattr(c4d,key);previous[pid]=exporter[pid];exporter[pid]=value
+        ok=c4d.documents.SaveDocument(source,str(path),c4d.SAVEDOCUMENTFLAGS_DONTADDTORECENTLIST,fid)
+    finally:
+        for pid,value in previous.items():exporter[pid]=value
+    if not ok or not path.is_file() or path.stat().st_size==0:raise RuntimeError("Export failed")
+    return {"path":str(path),"format":ext[1:],"size":path.stat().st_size,"frames":[start,end] if start is not None else [now,now],"other_files":sorted(f.name for f in set(path.parent.iterdir())-earlier if f!=path)}
+
 OCTANE_MATERIALS={1029501,1029622}   # Octane material and mix material
 SPACES={"net.maxon.nodespace.standard":"standard","com.redshift3d.redshift4c4d.class.nodespace":"redshift"}
 CHANNELS=("COLOR","DIFFUSION","LUMINANCE","TRANSPARENCY","REFLECTION","ENVIRONMENT","FOG","BUMP","NORMAL","ALPHA","GLOW","DISPLACEMENT")
@@ -654,9 +852,30 @@ def inspect_material(mat,limit,offset,query):
     if out["engine"]=="redshift legacy graph":out["note"]="Legacy XPresso-based Redshift graph: wires are not listed. Convert it to a node material to inspect them."
     return out
 
-def scene_path(value,existing=False):
+def absolute_textures(doc):
+    """Store the full path of every texture found next to the file, so that the document can be saved elsewhere."""
+    import maxon
+    for t in scene_textures(doc):
+        owner=t.get("owner");name=t.get("filename","")
+        if owner is None or not t.get("exists") or is_relative(name) or "://" in name:continue
+        if t.get("nodePath"):
+            graph=owner.GetNodeMaterialReference().GetGraph(maxon.Id(t["nodeSpace"]))
+            with graph.BeginTransaction() as transaction:
+                graph.GetNode(maxon.NodePath(t["nodePath"])).SetPortValue(maxon.Url(name));transaction.Commit()
+        elif t.get("paramId",-1)!=-1:owner[t["paramId"]]=name
+def merge_usd(doc,path,flags):
+    """Merge USD through a temporary .c4d file. Cinema 4D 2027.1 crashes when a USD file is merged directly after an earlier USD import was removed or undone."""
+    import tempfile
+    loaded=c4d.documents.LoadDocument(str(path),c4d.SCENEFILTER_OBJECTS|c4d.SCENEFILTER_MATERIALS,None)
+    if loaded is None:raise RuntimeError("Could not read the USD file")
+    absolute_textures(loaded)
+    with tempfile.TemporaryDirectory(prefix="moosh-mcp-usd-") as folder:
+        copy=str(Path(folder)/(path.stem+".c4d"))
+        if not c4d.documents.SaveDocument(loaded,copy,c4d.SAVEDOCUMENTFLAGS_DONTADDTORECENTLIST,c4d.FORMAT_C4DEXPORT):raise RuntimeError("Could not convert the USD file")
+        if not c4d.documents.MergeDocument(doc,copy,flags,None):raise RuntimeError("Merge failed")
+def scene_path(value,existing=False,types=(".c4d",)):
     path=Path(value).expanduser()
-    if not path.is_absolute() or path.suffix.lower()!=".c4d":raise ValueError("Expected absolute local .c4d path")
+    if not path.is_absolute() or path.suffix.lower() not in types:raise ValueError("Expected absolute local path ending in "+", ".join(types))
     path=path.resolve(strict=existing)
     if existing and not path.is_file():raise ValueError("Not a regular scene file")
     if not existing and (path.exists() or not path.parent.is_dir()):raise ValueError("Destination must not exist and must have an existing parent folder")
@@ -689,6 +908,45 @@ def render_queue():
     if b is None:raise RuntimeError("Render Queue not available")
     return b
 RENDER_FINAL=("finished","stopped","error","error2","removed")
+FORMATS={"png":("FILTER_PNG",".png",(8,16)),"exr":("FILTER_EXR",".exr",(16,32)),"tif":("FILTER_TIF",".tif",(8,16,32)),"jpg":("FILTER_JPG",".jpg",(8,)),"mp4":("FILTER_MOVIE",".mp4",(8,))}
+PASSES={   # multi-pass of the Standard renderer, AOV of Redshift
+ "depth":("DEPTH","DEPTH"),"normals":("MAT_NORMAL","NORMALS"),"motion_vectors":("MOTIONVECTOR","MOTION_VECTORS"),"ambient_occlusion":("AMBIENTOCCLUSION","AMBIENT_OCCLUSION"),
+ "diffuse":("DIFFUSE","DIFFUSE_LIGHTING"),"specular":("SPECULAR","SPECULAR_LIGHTING"),"reflections":("REFLECTION","REFLECTIONS"),"refractions":("TRANSPARENCY","REFRACTIONS"),
+ "global_illumination":("RADIOSITY","GLOBAL_ILLUMINATION"),"shadows":("SHADOW","SHADOWS"),"emission":("MAT_LUMINANCE","EMISSION"),"cryptomatte":(None,"CRYPTOMATTE")}
+def redshift_post(rd):
+    post=rd.GetFirstVideoPost()
+    while post is not None and post.GetType()!=c4d.RDATA_RENDERENGINE_REDSHIFT:post=post.GetNext()
+    return post
+def set_passes(rd,names,folder,separate):
+    """Configure the passes of a snapshot. All of them go into the job folder, never to a path stored in the scene."""
+    names=list(dict.fromkeys(names));keep="scene" in names;wanted=[n for n in names if n!="scene"]
+    rd[c4d.RDATA_MULTIPASS_ENABLE]=rd[c4d.RDATA_MULTIPASS_SAVEIMAGE]=bool(names)
+    post=redshift_post(rd)
+    if render_engine(rd)=="redshift":
+        import redshift
+        if not names:
+            if post is not None:post[c4d.REDSHIFT_RENDERER_AOV_GLOBAL_MODE]=c4d.REDSHIFT_RENDERER_AOV_GLOBAL_MODE_DISABLE
+            return
+        if post is None:post=redshift.FindAddVideoPost(rd,c4d.RDATA_RENDERENGINE_REDSHIFT)
+        aovs=list(redshift.RendererGetAOVs(post)) if keep else []
+        present={a.GetParameter(c4d.REDSHIFT_AOV_TYPE) for a in aovs}
+        for n in wanted:
+            kind=getattr(c4d,"REDSHIFT_AOV_TYPE_"+PASSES[n][1])
+            if kind in present:continue
+            aov=redshift.RSAOV();aov.SetParameter(c4d.REDSHIFT_AOV_TYPE,kind);aov.SetParameter(c4d.REDSHIFT_AOV_ENABLED,True);aov.SetParameter(c4d.REDSHIFT_AOV_NAME,n);aovs.append(aov)
+        for a in aovs:a.SetParameter(c4d.REDSHIFT_AOV_FILE_ENABLED,False);a.SetParameter(c4d.REDSHIFT_AOV_MULTIPASS_ENABLED,True)
+        if not redshift.RendererSetAOVs(post,aovs):raise RuntimeError("Redshift refused the passes")
+        post[c4d.REDSHIFT_RENDERER_AOV_GLOBAL_MODE]=c4d.REDSHIFT_RENDERER_AOV_GLOBAL_MODE_ENABLE
+    elif not names:return
+    else:
+        missing=[n for n in wanted if PASSES[n][0] is None]
+        if missing:raise ValueError("Only available with Redshift: "+", ".join(missing))
+        if not keep:
+            for old in list(siblings(rd.GetFirstMultipass())):old.Remove()
+        for n in wanted:
+            item=c4d.BaseList2D(c4d.Zmultipass);item[c4d.MULTIPASSOBJECT_TYPE]=getattr(c4d,"VPBUFFER_"+PASSES[n][0]);rd.InsertMultipass(item)
+    rd[c4d.RDATA_MULTIPASS_FILENAME]=str(folder/"pass");rd[c4d.RDATA_MULTIPASS_SAVEFORMAT]=c4d.FILTER_EXR;rd[c4d.RDATA_MULTIPASS_SAVEDEPTH]=c4d.RDATA_MULTIPASS_SAVEDEPTH_32
+    rd[c4d.RDATA_MULTIPASS_SAVEONEFILE]=not separate;rd[c4d.RDATA_MULTIPASS_SUFFIX]=True
 PREVIEW_MODES=("render_preview_image","capture_viewport")
 def queue_position(b,snapshot):
     return next((i for i in range(b.GetElementCount()) if os.path.realpath(b.GetElement(i))==os.path.realpath(snapshot)),None)
@@ -702,7 +960,10 @@ def refresh_render(jid):
     states={getattr(c4d,k):k[3:].casefold() for k in ("RM_PROGRESS","RM_PROGRESS_WITH_WARNING","RM_FINISHED","RM_STOPPED","RM_ERROR","RM_ERROR2","RM_PAUSED","RM_QUEUE","RM_NONE") if hasattr(c4d,k)}
     b=render_queue();pos=queue_position(b,j["snapshot"])
     state=states.get(b.GetElementStatus(pos),"unknown") if pos is not None else "removed"
-    j["files"]=sorted(str(p) for p in Path(j["directory"]).glob("frame*.png") if p.is_file() and p.stat().st_size>0)
+    written=lambda pattern:sorted(str(p) for p in Path(j["directory"]).glob(pattern) if p.is_file() and p.stat().st_size>0)
+    # A video file exists from the first frame on but is only usable at the end.
+    j["files"]=written("frame*"+FORMATS[j["format"]][1]) if j["format"]!="mp4" or state=="finished" else []
+    if j["passes"]:j["pass_files"]=written("pass*")
     if state!=j["state"] and state in RENDER_FINAL:
         j["finished"]=time.monotonic()
         activity(j["mode"],state,j["finished"]-j["started"],j["directory"])
@@ -732,7 +993,9 @@ def clear_leftovers(b):
 
 def render_view(jid):
     j=RENDER_JOBS[jid];end=j.get("finished") or time.monotonic();done=len(j["files"]);total=j["frames"]
-    out={k:j[k] for k in ("mode","directory","state","files","message","engine")}
+    if j["format"]=="mp4" and done:done=total
+    out={k:j[k] for k in ("mode","directory","state","files","message","engine","format")}
+    if j["passes"]:out["pass_files"]=j["pass_files"]
     out.update(job_id=jid,frames_done=done,frames_total=total,progress=1.0 if j["state"]=="finished" else round(min(done/total,1.0),3),elapsed_seconds=round(end-j["started"],1))
     if done and done<total and j["state"] not in RENDER_FINAL:out["eta_seconds"]=round((end-j["started"])/done*(total-done),1)
     return out
@@ -769,6 +1032,8 @@ def begin_render(doc,p,mode):
         if not root.is_absolute() or not root.is_dir():raise ValueError("An existing absolute output directory is required")
     elif preview:root=preview_root()
     else:raise ValueError("directory is required")
+    kind=p.get("format","png");depth=p.get("bit_depth")
+    if depth is not None and depth not in FORMATS[kind][2]:raise ValueError(f"{kind} supports bit_depth "+", ".join(map(str,FORMATS[kind][2])))
     snap=doc.GetClone()
     if snap is None:raise RuntimeError("Snapshot clone failed")
     rd=snap.GetActiveRenderData();fps=snap.GetFps();frame=p.get("frame",snap.GetTime().GetFrame(fps));frames=1
@@ -791,13 +1056,20 @@ def begin_render(doc,p,mode):
     else:
         if "width" in p:rd[c4d.RDATA_XRES]=p["width"]
         if "height" in p:rd[c4d.RDATA_YRES]=p["height"]
+        if kind=="mp4":   # H.264 needs even sizes
+            for side in (c4d.RDATA_XRES,c4d.RDATA_YRES):rd[side]=max(16,int(rd[side])//2*2)
     rd[c4d.RDATA_SAVEIMAGE]=True
-    rd[c4d.RDATA_FORMAT]=c4d.FILTER_PNG;rd[c4d.RDATA_MULTIPASS_ENABLE]=False
+    rd[c4d.RDATA_FORMAT]=getattr(c4d,FORMATS[kind][0])
+    if depth is None and "format" in p:depth=FORMATS[kind][2][0]
+    if depth:rd[c4d.RDATA_FORMATDEPTH]=getattr(c4d,f"RDATA_FORMATDEPTH_{depth}")
+    if "alpha" in p:rd[c4d.RDATA_ALPHACHANNEL]=p["alpha"]
     # Relative textures resolve against the scene's own folder, so such a snapshot must sit there briefly.
     project=doc.GetDocumentPath()
     beside=bool(project) and os.access(project,os.W_OK) and any(is_relative(t.get("filename","")) for t in scene_textures(doc,False))
     jid=uuid.uuid4().hex;folder=root.resolve()/("MooshMCP-"+jid[:12]);folder.mkdir(mode=0o700)
     rd[c4d.RDATA_PATH]=str(folder/"frame")
+    try:set_passes(rd,p.get("passes",[]),folder,p.get("separate_passes",False))
+    except Exception:folder.rmdir();raise
     scene=Path(project)/f".moosh-mcp-{jid[:12]}.c4d" if beside else folder/"snapshot.c4d"
     temporary=beside or (preview and "directory" not in p)
     try:
@@ -806,7 +1078,7 @@ def begin_render(doc,p,mode):
     except Exception:
         if temporary and scene.is_file():scene.unlink()
         raise
-    RENDER_JOBS[jid]={"snapshot":str(scene),"directory":str(folder),"mode":mode,"state":"submitted","files":[],"message":"","engine":render_engine(rd),
+    RENDER_JOBS[jid]={"snapshot":str(scene),"directory":str(folder),"mode":mode,"state":"submitted","files":[],"pass_files":[],"passes":bool(p.get("passes")),"format":kind,"message":"","engine":render_engine(rd),
                       "frames":frames,"started":time.monotonic(),"finished":None,"temporary":temporary,"released":False}
     b.SetUseNet(0,False);b.EnableElement(0,True);b.SetRendering(c4d.BR_START)
     return render_view(jid)
@@ -825,6 +1097,7 @@ def render_image(jid,index,max_size):
     """Write a downscaled PNG copy that is small enough to return over MCP."""
     if jid not in RENDER_JOBS:raise ValueError("Unknown bridge-owned job")
     refresh_render(jid);j=RENDER_JOBS[jid]
+    if j["format"]=="mp4":raise ValueError("This job writes a video; open the file listed by get_render_status")
     if not j["files"]:raise ValueError(f"No image yet; job state is {j['state']}")
     if not -len(j["files"])<=index<len(j["files"]):raise ValueError(f"index must be below {len(j['files'])}")
     source=j["files"][index];bmp=c4d.bitmaps.BaseBitmap()
@@ -984,16 +1257,25 @@ def dispatch(name,p):
         mode=c4d.OVERVIEW_COMPLETE if p["command"]=="frame_all" else c4d.OVERVIEW_AKTU
         c4d.documents.FrameScene(doc,mode)
         return {"framed":p["command"]}
+    if name=="export_scene":return export_scene(doc,p)
     if name=="save_document":
         return save_copy(doc,scene_path(p["path"]))
     if name=="merge_scene_file":
         if p.get("trusted") is not True:raise ValueError("Only trusted user-approved files")
-        path=scene_path(p["path"],True)
+        path=scene_path(p["path"],True,IMPORTS)
+        known=list(siblings(doc.GetFirstObject()))
         def merge():
             flags=c4d.SCENEFILTER_OBJECTS|c4d.SCENEFILTER_MATERIALS|c4d.SCENEFILTER_MERGESCENE
             if hasattr(c4d,"SCENEFILTER_NOUNDO"):flags &= ~c4d.SCENEFILTER_NOUNDO
-            if not c4d.documents.MergeDocument(doc,str(path),flags,None):raise RuntimeError("Merge failed")
-            return {"merged":True}
+            if path.suffix.lower().startswith(".usd"):merge_usd(doc,path,flags)
+            elif not c4d.documents.MergeDocument(doc,str(path),flags,None):raise RuntimeError("Merge failed")
+            # Compare the objects themselves, in order: USD import gives existing objects new unique IDs.
+            added=[];at=0
+            for o in siblings(doc.GetFirstObject()):
+                if at<len(known) and o==known[at]:at+=1
+                else:added.append(o)
+            if not added and path.suffix.lower()!=".c4d":raise RuntimeError("Cinema 4D found no objects in this file")
+            return {"merged":True,"format":path.suffix.lower()[1:],"added":[meta(o,kind="object") for o in added[:200]],"added_count":len(added)}
         return change(doc,None,merge)
     if name in ("search_assets","list_graph_node_assets"):
         return asset_search(p["query"],min(p.get("limit",30),200),name=="list_graph_node_assets")
@@ -1168,15 +1450,8 @@ def dispatch(name,p):
             node.UpdateSceneNode(td,did);return {"take":matches[0].GetName(),"overridden":p["channel"]}
         return change(doc,o,override)
     if name=="send_modeling_command":
-        o=obj_only(p["id"]);clone=o.GetClone()
-        clone.SetName(p["name"][:128]);dummy=c4d.documents.BaseDocument();dummy.InsertObject(clone)
-        result=c4d.utils.SendModelingCommand(command=c4d.MCOMMAND_MAKEEDITABLE,list=[clone],mode=c4d.MODELINGCOMMANDMODE_ALL,bc=c4d.BaseContainer(),doc=dummy)
-        if not isinstance(result,list) or not result:raise RuntimeError("No editable result")
-        copies=[r.GetClone() for r in result]
-        def insert():
-            for item in copies:doc.InsertObject(item);doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,item)
-            return [meta(item,kind="object") for item in copies]
-        return change(doc,None,insert)
+        o=obj_only(p["id"])
+        return model_copy(doc,o,p["command"],p.get("name")) if p["command"] in COPY_COMMANDS else model_edit(doc,o,p["command"],p)
     if name=="get_transform":return xform(obj_only(p["id"]))
     if name=="get_entity_description":
         entries,matched=describe(obj,p.get("limit",250),p.get("offset",0),p.get("query",""),p.get("include_values",False))
@@ -1203,28 +1478,18 @@ def dispatch(name,p):
     if name=="list_animation_tracks":
         return [{"index":i,"name":t.GetName(),"id":desc_parts(t.GetDescriptionID()),"key_count":t.GetCurve().GetKeyCount()} for i,t in enumerate(obj.GetCTracks())]
     if name=="get_keyframes":
-        track=obj.GetCTracks()[p["track_index"]];curve=track.GetCurve();return [{"frame":curve.GetKey(i).GetTime().GetFrame(doc.GetFps()),"value":curve.GetKey(i).GetValue()} for i in range(min(curve.GetKeyCount(),10000))]
+        track=obj.GetCTracks()[p["track_index"]];curve=track.GetCurve()
+        return [key_view(curve,i,doc.GetFps(),track.GetTrackCategory()) for i in range(min(curve.GetKeyCount(),10000))]
     if name=="get_shader_tree":
         if not isinstance(obj,c4d.BaseMaterial):raise ValueError("Expected material")
         return [meta(s,par,dep,"shader") for s,par,dep in hierarchy(obj.GetFirstShader())]
     if name=="get_graph_spaces":return [str(i) for i,_ in obj.GetAllNimbusRefs()]
     if name=="set_keyframe":
-        o=obj_only(p["id"])
-        group,axis=p["channel"].split(".")
-        g={"position":c4d.ID_BASEOBJECT_REL_POSITION,"rotation":c4d.ID_BASEOBJECT_REL_ROTATION,"scale":c4d.ID_BASEOBJECT_REL_SCALE}[group]
-        a={"x":c4d.VECTOR_X,"y":c4d.VECTOR_Y,"z":c4d.VECTOR_Z}[axis]
-        did=c4d.DescID(c4d.DescLevel(g,c4d.DTYPE_VECTOR,0),c4d.DescLevel(a,c4d.DTYPE_REAL,0))
-        value=float(p["value"])
-        if not math.isfinite(value):raise ValueError("Nonfinite key")
-        tm=c4d.BaseTime(p["frame"],doc.GetFps())
-        def add_key():
-            track=o.FindCTrack(did)
-            if not track:
-                track=c4d.CTrack(o,did);o.InsertTrackSorted(track);doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,track)
-            else:doc.AddUndo(c4d.UNDOTYPE_CHANGE,track)
-            curve=track.GetCurve();key=curve.AddKey(tm)["key"];key.SetValue(curve,value)
-            return {"channel":p["channel"],"frame":p["frame"],"value":value}
-        return change(doc,o,add_key)
+        animate(doc,obj_only(p["id"]),channel_ids(p["channel"]),[{"frame":p["frame"],"value":p["value"]}])
+        return {"channel":p["channel"],"frame":p["frame"],"value":float(p["value"])}
+    if name=="animate_parameter":
+        if ("channel" in p)==("parameter" in p):raise ValueError("Give either channel or parameter")
+        return animate(doc,obj,channel_ids(p["channel"]) if "channel" in p else param_ids(p["parameter"]),p["keys"],p.get("easing"),p.get("before"),p.get("after"),p.get("replace",False))
     if name in ("remove_keyframe","remove_animation_track"):
         tracks=obj.GetCTracks();idx=p["track_index"]
         if not 0<=idx<len(tracks):raise ValueError("Track index out of range")
@@ -1252,7 +1517,7 @@ def dispatch(name,p):
         return change(doc,obj,lambda:(obj.SetAllPoints(vs),obj.Message(c4d.MSG_UPDATE),{"points":len(vs)})[2])
     if name=="set_mesh_selection":
         if not isinstance(obj,c4d.PolygonObject):raise ValueError("Expected editable polygon object")
-        pts=p["kind"]=="points";sel=obj.GetPointS() if pts else obj.GetPolygonS();count=obj.GetPointCount() if pts else obj.GetPolygonCount()
+        sel=getattr(obj,SELECTIONS[p["kind"]])();count={"points":obj.GetPointCount(),"edges":obj.GetPolygonCount()*4,"polygons":obj.GetPolygonCount()}[p["kind"]]
         ix=p["indices"]
         if any(not isinstance(i,int) or not 0<=i<count for i in ix):raise ValueError("Index out of range")
         def select():
@@ -1450,6 +1715,49 @@ def drain():
         if not JOBS.empty():c4d.SpecialEventAdd(TIMER_ID)
     finally:DRAINING=False
 
+class TestRenders:
+    """The render part of the self-test: one small job after the other, because the queue takes only one."""
+    MAGIC={"png":b"\x89PNG","exr":b"\x76\x2f\x31\x01","jpg":b"\xff\xd8\xff"}
+    def __init__(self,folder):
+        doc=c4d.documents.BaseDocument();cube=c4d.BaseObject(c4d.Ocube);doc.InsertObject(cube)
+        size={"directory":str(folder),"width":64,"height":48};passes=["depth","normals"];engines=["STANDARD"]
+        if c4d.plugins.FindPlugin(c4d.Orslight,c4d.PLUGINTYPE_OBJECT):engines.append("REDSHIFT")
+        self.doc=doc;self.job=None;self.results=[];self.todo=[("STANDARD","render_preview_image",size,1)]
+        for engine in engines:self.todo+=[(engine,"start_render",{**size,"format":"exr","bit_depth":32,"passes":passes},1),(engine,"start_queued_render",{**size,"start":0,"end":1,"passes":passes,"separate_passes":True},2)]
+        self.todo+=[("STANDARD","start_render",{**size,"format":kind,**more},1) for kind,more in (("tif",{"bit_depth":16,"alpha":True}),("jpg",{}))]
+        self.todo.append(("STANDARD","start_queued_render",{**size,"format":"mp4","start":0,"end":9},10))
+    def step(self):
+        """Called by the timer; False when everything is done."""
+        if self.job:
+            view=render_view(self.job)
+            if view["state"] not in RENDER_FINAL:return True
+            self.finish(view)
+            if not release_render(self.job):return True
+            self.job=None
+        elif self.todo:
+            engine,mode,args,frames=self.current=self.todo.pop(0)
+            self.doc.GetActiveRenderData()[c4d.RDATA_RENDERENGINE]=getattr(c4d,"RDATA_RENDERENGINE_"+engine)
+            try:self.job=begin_render(self.doc,args,mode)["job_id"]
+            except Exception as exc:self.save({"error":f"{type(exc).__name__}: {exc}"},False)
+        else:self.save(None,True);return False
+        return True
+    def finish(self,view):
+        if self.results and self.results[-1].get("job_id")==self.job:return
+        engine,mode,args,frames=self.current;kind=args.get("format","png");ok=view["state"]=="finished" and view["frames_done"]==frames and len(view["files"])==(1 if kind=="mp4" else frames)
+        if ok and kind in self.MAGIC:ok=all(Path(f).read_bytes()[:8].startswith(self.MAGIC[kind]) for f in view["files"])
+        if ok and kind=="mp4":ok=Path(view["files"][0]).read_bytes()[4:8]==b"ftyp"
+        if ok and "passes" in args:
+            wanted=frames*(len(args["passes"]) if args.get("separate_passes") else 1);ok=len(view["pass_files"])>=wanted
+            view["layers"]=sorted(set(re.findall(rb"[\w .-]*(?:depth|normal)[\w .-]*",Path(view["pass_files"][0]).read_bytes()[:4000],re.I)))[:12] if ok else []
+            view["layers"]=[x.decode("ascii","replace") for x in view["layers"]]
+        if kind!="mp4":
+            try:view["image"]=render_image(self.job,-1,32)
+            except Exception as exc:ok=False;view["image_error"]=f"{type(exc).__name__}: {exc}"
+        self.save({"job_id":self.job,**view},ok)
+    def save(self,entry,ok):
+        if entry is not None:self.results.append({"test":" ".join(map(str,self.current[:2]))+" "+self.current[2].get("format","png"),"ok":ok,**entry})
+        ensure_state_dir();(STATE_DIR/"self-test-render.json").write_text(json.dumps({"done":entry is None,"results":self.results},indent=2),encoding="utf-8")
+
 class Timer(c4d.plugins.MessageData):
     refreshed=0.0
     def GetTimer(self):return 100
@@ -1461,13 +1769,7 @@ class Timer(c4d.plugins.MessageData):
             for jid in list(RENDER_JOBS):
                 try:refresh_render(jid)
                 except Exception as exc:RENDER_JOBS[jid]["message"]=str(exc)[:200]
-        if TEST_RENDER:
-            job=render_view(TEST_RENDER)
-            if job["state"] in RENDER_FINAL:
-                try:job["image"]=render_image(TEST_RENDER,-1,32)
-                except Exception as exc:job["image_error"]=f"{type(exc).__name__}: {exc}"
-                (STATE_DIR/"self-test-render.json").write_text(json.dumps(job,indent=2),encoding="utf-8")
-                release_render(TEST_RENDER);TEST_RENDER=None
+        if TEST_RENDER and not TEST_RENDER.step():TEST_RENDER=None
         if HTTP:drain()
         return True
 
@@ -1520,8 +1822,58 @@ def panel_texts():
     log=[f"{a['time']}  {a['state']:<9} {a['seconds']:>6.2f}s  {a['name']}"+(f"  {a['detail']}" if a["detail"] else "") for a in list(ACTIVITY)[::-1][:100]]
     return status,"\n".join(clients) or "No client connected","\n".join(rows[::-1]) or "No jobs yet","\n".join(log) or "No activity yet"
 
+# ---- Updates: git and tests run in a separate process, never on the main thread ----
+UPDATE_EVERY=24*3600
+def update_settings(**changes):
+    ensure_state_dir();path=STATE_DIR/"update-check.json"
+    try:data=json.loads(path.read_text(encoding="utf-8"))
+    except (OSError,ValueError):data={}
+    data={"daily":data.get("daily") is not False}
+    if changes:data.update(changes);path.write_text(json.dumps(data),encoding="utf-8")
+    return data
+def updater(*args):
+    """Run update.py of the clone this plugin was installed from."""
+    import subprocess
+    try:source=json.loads((Path(__file__).parent/"source.json").read_text(encoding="utf-8"))
+    except (OSError,ValueError):raise RuntimeError("Run install.py from a git clone to enable updates") from None
+    script=Path(source["root"])/"update.py"
+    if not script.is_file():raise RuntimeError("The clone this plugin was installed from has moved; run install.py again")
+    env={k:v for k,v in os.environ.items() if not k.startswith("PYTHON")}
+    r=subprocess.run([source["python"],str(script),*args,"--prefs",source["prefs"]],cwd=source["root"],env=env,stdin=subprocess.DEVNULL,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=1500,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+    try:answer=json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError,IndexError):raise RuntimeError("The updater gave no answer: "+r.stderr.strip()[-300:]) from None
+    if "error" in answer:raise RuntimeError(answer["error"])
+    return answer
+def update_view(info):
+    if not info["available"]:return "current",f"Version {info['current']} is up to date"
+    if info["blocked"]:return "blocked",f"Version {info['latest']} is available. {info['blocked']}."
+    return "available",f"Version {info['latest']} is available"
+def start_update(info=None):
+    """Look for a version, or install the one described by info."""
+    if UPDATE["state"] in ("checking","updating"):return None
+    UPDATE.update(state="updating" if info else "checking",text=f"Testing and installing {info['latest']}..." if info else "Checking for updates...",info=None)
+    def work():
+        try:
+            if info:
+                done=updater("apply",info["latest"],"--commit",info["commit"])
+                UPDATE.update(state="updated",text=f"Updated to {done['to']}. Restart Cinema 4D and reconnect the MCP client.")
+            else:
+                found=updater("check");state,text=update_view(found);UPDATE.update(info=found,text=text,state=state)
+        except Exception as e:UPDATE.update(state="error",text=f"Update: {e}")
+        activity("update",UPDATE["state"],0.0,UPDATE["text"])
+    if not info:UPDATE["checked"]=time.monotonic()
+    t=threading.Thread(target=work,daemon=True);t.start();return t
+def update_due():
+    """True when the panel should look by itself: when it first opens, then once a day."""
+    if UPDATE["state"] in ("checking","updating","updated"):return False
+    if UPDATE["checked"] is not None and time.monotonic()-UPDATE["checked"]<UPDATE_EVERY:return False
+    return update_settings()["daily"]
+def update_question(info):
+    notes=[n if len(n)<=100 else n[:97]+"..." for n in info["notes"][:12]]
+    return f"Install Moosh MCP {info['latest']} (now {info['current']}, commit {info['commit'][:10]})?\n\n"+"\n".join("- "+n for n in notes)+"\n\nIt is tested first and the current version is backed up. Cinema 4D must be restarted afterwards."
+
 class Panel(c4d.gui.GeDialog):
-    STATUS,TOGGLE,ACCESS,CLIENTS_BOX,JOBS_BOX,LOG_BOX,STOP_RENDER,PREVIEWS=range(1001,1009)
+    STATUS,TOGGLE,ACCESS,CLIENTS_BOX,JOBS_BOX,LOG_BOX,STOP_RENDER,PREVIEWS,UPDATE_TEXT,UPDATE_BUTTON,UPDATE_DAILY=range(1001,1012)
     LEVELS=("Read only","Edit scene","Edit scene + full Python")
     def CreateLayout(self):
         self.SetTitle("Moosh MCP")
@@ -1541,11 +1893,20 @@ class Panel(c4d.gui.GeDialog):
         for box,title,height in ((self.CLIENTS_BOX,"Connected clients",36),(self.JOBS_BOX,"Jobs",80),(self.LOG_BOX,"Activity",120)):
             self.AddStaticText(0,fit,name=title)
             self.AddMultiLineEditText(box,fit|(c4d.BFV_SCALEFIT if box==self.LOG_BOX else c4d.BFV_FIT),460,height,style)
+        self.GroupBegin(0,fit,3,1)
+        self.AddStaticText(self.UPDATE_TEXT,fit,name="")
+        self.AddCheckbox(self.UPDATE_DAILY,left,130,0,"Check daily")
+        self.AddButton(self.UPDATE_BUTTON,left,150,name="Check for updates")
+        self.GroupEnd()
         self.GroupEnd()
         return True
     def InitValues(self):
+        self.SetBool(self.UPDATE_DAILY,update_settings()["daily"])
         self.refresh();self.SetTimer(500);return True
-    def Timer(self,msg):self.refresh()
+    def Timer(self,msg):
+        self.refresh()
+        if update_due():start_update()
+        elif UPDATE["state"]=="idle":UPDATE["text"]=f"Version {VERSION}"
     def show(self,key,value,apply):
         """Touch a gadget only when it changes, so scrolling and open menus survive the timer."""
         if self.shown.get(key)!=value:self.shown[key]=value;apply(value)
@@ -1554,6 +1915,9 @@ class Panel(c4d.gui.GeDialog):
             self.show(box,text,lambda v,b=box:self.SetString(b,v))
         self.show(self.TOGGLE,"Stop" if HTTP else "Start",lambda v:self.SetString(self.TOGGLE,v))
         self.show(self.ACCESS,2 if PYTHON_ENABLED else int(WRITE),lambda v:self.SetInt32(self.ACCESS,v))
+        self.show(self.UPDATE_TEXT,UPDATE["text"],lambda v:self.SetString(self.UPDATE_TEXT,v))
+        self.show(self.UPDATE_BUTTON,"Update..." if UPDATE["state"]=="available" else "Check for updates",lambda v:self.SetString(self.UPDATE_BUTTON,v))
+        self.show("update enabled",UPDATE["state"] not in ("checking","updating","updated"),lambda v:self.Enable(self.UPDATE_BUTTON,v))
         self.show("access enabled",bool(HTTP),lambda v:self.Enable(self.ACCESS,v))
         self.show("render enabled",self.running_render() is not None,lambda v:self.Enable(self.STOP_RENDER,v))
     def running_render(self):
@@ -1570,6 +1934,11 @@ class Panel(c4d.gui.GeDialog):
                 if level==2 and WRITE:set_python(True)
                 self.shown.pop(self.ACCESS,None)
             elif mid==self.STOP_RENDER and self.running_render():stop_owned_render(self.running_render())
+            elif mid==self.UPDATE_DAILY:update_settings(daily=bool(self.GetBool(self.UPDATE_DAILY)))
+            elif mid==self.UPDATE_BUTTON:
+                info=UPDATE["info"]
+                if UPDATE["state"]!="available":start_update()
+                elif c4d.gui.QuestionDialog(update_question(info)):start_update(info)
             elif mid==self.PREVIEWS:c4d.storage.ShowInFinder(str(preview_root()),True)
         except Exception as e:c4d.gui.MessageDialog(f"Moosh MCP: {e}")
         self.refresh();return True
@@ -1577,7 +1946,7 @@ class PanelCommand(c4d.plugins.CommandData):
     def Execute(self,doc):
         global PANEL
         if PANEL is None:PANEL=Panel()
-        return PANEL.Open(c4d.DLG_TYPE_ASYNC,PANEL_ID,-1,-1,560,460)
+        return PANEL.Open(c4d.DLG_TYPE_ASYNC,PANEL_ID,-1,-1,560,490)
     def RestoreLayout(self,secret):
         global PANEL
         if PANEL is None:PANEL=Panel()
@@ -1718,6 +2087,7 @@ class SelfTest(c4d.plugins.CommandData):
                 call("set_take_override",{"id":cube["id"],"take_name":"TEST Take","channel":"position","value":[1,2,3]})
                 call("send_modeling_command",{"id":cube["id"],"command":"make_editable","name":"TEST Editable"})
                 call("call_command",{"command":"frame_all"})
+            self.pipeline(test,call,expect,refuse)
             # Internal-only console smoke test while HTTP is stopped.
             PYTHON_ENABLED=True;PYTHON_UNTIL=time.monotonic()+30
             jid=enqueue_python("print('Moosh Cinema 4D console OK'); result = {'version': c4d.GetC4DVersion(), 'document': doc.GetDocumentName()}")["job_id"]
@@ -1735,8 +2105,7 @@ class SelfTest(c4d.plugins.CommandData):
             ensure_state_dir()
             testdir=STATE_DIR/"self-test-renders"
             testdir.mkdir(exist_ok=True)
-            job=call("render_preview_image",{"directory":str(testdir),"width":64,"height":64})
-            if job:TEST_RENDER=job["job_id"]
+            TEST_RENDER=TestRenders(testdir)
             call("get_render_status",{})
             call("run_batch",{"calls":[{"name":"get_document_settings","arguments":{}},{"name":"get_selection","arguments":{}}]})
         except Exception as ex:
@@ -1758,6 +2127,83 @@ class SelfTest(c4d.plugins.CommandData):
         for r in results:
             if not r["ok"]:print("[Moosh MCP] failed:",json.dumps(r)[:600])
         return True
+    def pipeline(self,test,call,expect,refuse):
+        """Animation, modeling, file formats and render passes."""
+        import tempfile
+        near=lambda a,b,tol=0.1:len(a)==len(b) and all(abs(x-y)<=tol for x,y in zip(a,b))
+        def curve(obj,*ids):
+            track=next(t for t in obj.GetCTracks() if desc_parts(t.GetDescriptionID())==list(ids))
+            return lambda *frames:[track.GetCurve().GetValue(c4d.BaseTime(f,test.GetFps())) for f in frames]
+        mat=call("create_entity",{"kind":"material","name":"TEST Keep"})
+        box=call("create_entity",{"kind":"cube","name":"TEST Pipeline"});bid=box["id"];obj=resolve(bid)
+        call("assign_material",{"ids":[bid],"material":mat["id"]})
+        ends=[{"frame":0,"value":0},{"frame":30,"value":100}]
+        for easing,middle in (("linear",[16.67,50,83.33]),("ease_in_out",[5.61,50,94.39]),("step",[0,0,0]),([.34,1.56,.64,1],[61.44,108.74,103.14])):
+            call("animate_parameter",{"id":bid,"parameter":"PRIM_CUBE_FRAD","keys":ends,"easing":easing,"replace":True})
+            got=curve(obj,c4d.PRIM_CUBE_FRAD)(5,15,25);expect(f"easing {easing}",near(got,middle),got)
+        call("animate_parameter",{"id":bid,"channel":"position","keys":[{"frame":0,"value":[0,0,0],"easing":"linear"},{"frame":10,"value":[10,20,30]}],"after":"offset_repeat"})
+        for loop,want in (("off",[10,20,20,20]),("repeat",[10,20,10,10]),("offset_repeat",[10,20,30,50]),("continue",[10,20,30,50]),("oscillate",[10,20,10,10])):
+            call("animate_parameter",{"id":bid,"channel":"position.y","keys":[{"frame":0,"value":0,"easing":"linear"},{"frame":10,"value":20}],"after":loop});got=[]
+            for f in (5,10,15,25):
+                test.SetTime(c4d.BaseTime(f,test.GetFps()));test.ExecutePasses(None,True,False,False,c4d.BUILDFLAGS_NONE);got.append(obj.GetRelPos().y)
+            expect(f"loop {loop}",near(got,want),got)
+        test.SetTime(c4d.BaseTime(0));test.ExecutePasses(None,True,False,False,c4d.BUILDFLAGS_NONE)
+        call("animate_parameter",{"id":mat["id"],"parameter":"MATERIAL_COLOR_COLOR","keys":[{"frame":0,"value":[1,0,0]},{"frame":10,"value":[0,0,1]}]})
+        expect("material keys",len(resolve(mat["id"]).GetCTracks())==3,len(resolve(mat["id"]).GetCTracks()))
+        call("animate_parameter",{"id":bid,"parameter":"PRIM_CUBE_DOFILLET","keys":[{"frame":0,"value":False},{"frame":12,"value":True}]})
+        index=next(t["index"] for t in dispatch("list_animation_tracks",{"id":bid}) if t["id"]==[c4d.PRIM_CUBE_DOFILLET])
+        got=call("get_keyframes",{"id":bid,"track_index":index});expect("switch keys",[(k["frame"],bool(k["value"])) for k in got or []]==[(0,False),(12,True)],got)
+        refuse("text is not keyed","animate_parameter",{"id":bid,"parameter":"ID_BASELIST_NAME","keys":[{"frame":0,"value":"x"}]},"cannot be animated")
+        # Modeling
+        edit=lambda i,command,**more:call("send_modeling_command",{"id":i,"command":command,**more})
+        def mesh(select=None,kind="polygons"):
+            made=dispatch("send_modeling_command",{"id":bid,"command":"make_editable","name":"TEST Mesh"})[0]["id"]
+            if select is not None:dispatch("set_mesh_selection",{"id":made,"kind":kind,"indices":select})
+            return made
+        call("remove_animation_track",{"id":bid,"track_index":index});obj[c4d.PRIM_CUBE_DOFILLET]=False
+        m=mesh();tag=resolve(m).GetTag(c4d.Ttexture)
+        expect("editable copy keeps the material",tag is not None and tag[c4d.TEXTURETAG_MATERIAL]==resolve(mat["id"]) and alive(obj),m)
+        size=lambda r:(r["points"],r["polygons"]) if r else None
+        r=edit(m,"subdivide");expect("subdivide",size(r)==(26,24),r)
+        call("undo",{});expect("modeling undo",any(o.GetName()=="TEST Mesh" and o.GetPointCount()==8 for o in test.GetObjects()),None)
+        for command,select,more,want in (("extrude",[0],{"offset":50,"selection":"polygons"},(12,10)),("extrude",None,{"offset":20,"group":False},(32,30)),("inset",[0],{"offset":20,"selection":"polygons"},(12,10)),("bevel",None,{"offset":10},None),
+                                         ("mirror",None,{"axis":"x","offset":100},(12,12)),("triangulate",None,{},(8,12)),("delete",[0],{"selection":"polygons"},(8,5)),("disconnect",[0],{"selection":"polygons"},(12,6)),("reverse_normals",None,{},(8,6)),("align_normals",None,{},(8,6))):
+            r=edit(mesh(select),command,**more);expect(f"{command} {'selection' if select else 'all'}",r and (size(r)==want if want else r["polygons"]>6),r)
+        r=edit(mesh([0]),"split",selection="polygons",name="TEST Split");expect("split",r and size(r)==(8,5) and len(r.get("created",[]))==1,r)
+        m=mesh([0]);edit(m,"disconnect",selection="polygons");r=edit(m,"optimize");expect("optimize",size(r)==(8,6),r)
+        r=edit(mesh([0],"edges"),"bevel",selection="edges",offset=10,levels=2);expect("bevel one edge",r and r["polygons"]>6,r)
+        refuse("modeling needs a mesh","send_modeling_command",{"id":bid,"command":"subdivide"},"make_editable")
+        refuse("modeling needs a selection","send_modeling_command",{"id":mesh(),"command":"extrude","offset":5,"selection":"polygons"},"selected")
+        group=call("create_entity",{"kind":"null","name":"TEST Group"})
+        for x in (0,300):call("create_entity",{"kind":"cube","name":"TEST Part","parent":group["id"],"position":[x,0,0]})
+        r=edit(group["id"],"connect",name="TEST Joined");expect("connect",r and resolve(r[0]["id"]).GetPointCount()==16 and resolve(group["id"]).GetDown() is not None,r)
+        bent=call("create_entity",{"kind":"sphere","name":"TEST Bent"});r=edit(bent["id"],"current_state");expect("current state",r and isinstance(resolve(r[0]["id"]),c4d.PolygonObject),r)
+        # Files: every format must be what its extension says and open again
+        magic={".glb":b"glTF",".gltf":b"{",".usda":b"#usda",".usdc":b"PXR-USDC",".usdz":b"PK"}
+        with tempfile.TemporaryDirectory(prefix="moosh-mcp-selftest-") as folder:
+            for ext in EXPORTS:
+                target=Path(folder)/ext[1:];target.mkdir();target=target/("scene"+ext)
+                r=call("export_scene",{"path":str(target),"ids":[bid],**({"animation":True,"start":0,"end":20} if ext in (".abc",".fbx",".glb",".usdc") else {})})
+                if not r:continue
+                head=target.read_bytes()[:16].lstrip();expect(f"{ext} content",head.startswith(magic.get(ext,b"")),str(head))
+                r=call("merge_scene_file",{"path":str(target),"trusted":True});expect(f"{ext} opens again",r and r["added_count"]>0 and alive(obj) and not any(resolve(o["id"])==obj for o in r["added"]),r)
+                if r:
+                    for o in r["added"]:resolve(o["id"]).Remove()
+            refuse("export never overwrites","export_scene",{"path":str(target)},"never overwritten")
+            refuse("export checks the type","export_scene",{"path":str(Path(folder)/"x.exe")},"ending in")
+        # Passes are set on a copy and must not keep file paths of the scene
+        for engine in ("STANDARD","REDSHIFT"):
+            if engine=="REDSHIFT" and not c4d.plugins.FindPlugin(c4d.Orslight,c4d.PLUGINTYPE_OBJECT):continue
+            rd=test.GetActiveRenderData().GetClone();rd[c4d.RDATA_RENDERENGINE]=getattr(c4d,"RDATA_RENDERENGINE_"+engine)
+            holder=c4d.documents.BaseDocument();holder.InsertRenderData(rd)
+            set_passes(rd,["depth","normals"],Path("/moosh"),False)
+            if engine=="REDSHIFT":
+                import redshift
+                kinds=sorted(a.GetParameter(c4d.REDSHIFT_AOV_TYPE) for a in redshift.RendererGetAOVs(redshift_post(rd)));want=sorted((c4d.REDSHIFT_AOV_TYPE_DEPTH,c4d.REDSHIFT_AOV_TYPE_NORMALS))
+            else:kinds=sorted(x[c4d.MULTIPASSOBJECT_TYPE] for x in siblings(rd.GetFirstMultipass()));want=sorted((c4d.VPBUFFER_DEPTH,c4d.VPBUFFER_MAT_NORMAL))
+            expect(f"{engine.lower()} passes",kinds==want and rd[c4d.RDATA_MULTIPASS_ENABLE],kinds)
+            set_passes(rd,[],Path("/moosh"),False)
+            expect(f"{engine.lower()} passes off",not rd[c4d.RDATA_MULTIPASS_ENABLE] and (engine=="STANDARD" or redshift_post(rd)[c4d.REDSHIFT_RENDERER_AOV_GLOBAL_MODE]==c4d.REDSHIFT_RENDERER_AOV_GLOBAL_MODE_DISABLE))
 def PluginMessage(mid,data):
     if mid in (c4d.C4DPL_END,c4d.C4DPL_ENDACTIVITY,c4d.C4DPL_RELOADPYTHONPLUGINS):
         if PANEL is not None and PANEL.IsOpen():PANEL.Close()

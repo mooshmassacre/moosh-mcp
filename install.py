@@ -1,6 +1,6 @@
 """Install the standalone plugin into a Cinema 4D preferences directory (macOS and Windows)."""
 from pathlib import Path
-import argparse, os, shutil, sys, time
+import argparse, json, os, shutil, sys, time
 ROOT = Path(__file__).resolve().parent
 def preferences_root():
     if os.name=="nt":return Path(os.environ.get("APPDATA",Path.home()/"AppData/Roaming"))/"Maxon"
@@ -28,6 +28,9 @@ def install(prefs):
     src=ROOT/"plugin/Moosh MCP"
     for item in ("moosh_bridge.pyp","tools.json"):shutil.copy2(src/item,dest/item)
     shutil.copytree(src/"res",dest/"res",dirs_exist_ok=True)
+    # Lets the panel find this clone for updates.
+    python=ROOT/(".venv/Scripts/python.exe" if os.name=="nt" else ".venv/bin/python")
+    (dest/"source.json").write_text(json.dumps({"root":str(ROOT),"python":str(python if python.exists() else sys.executable),"prefs":str(prefs)}),encoding="utf-8")
     return dest
 def main():
     # A redirected Windows console may be unable to print some folder names.

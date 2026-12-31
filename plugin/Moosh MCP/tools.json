@@ -313,7 +313,7 @@
   {
     "name": "get_keyframes",
     "title": "Get Keyframes",
-    "description": "Read time and scalar value of animation keys.",
+    "description": "Read frame, value and interpolation of animation keys.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1250,6 +1250,173 @@
     "write": true
   },
   {
+    "name": "animate_parameter",
+    "title": "Animate Parameter",
+    "description": "Animate any numeric, switch, vector or color parameter of an object, tag, material or shader. Give channel for position, rotation (radians) or scale, or parameter (symbol such as PRIM_CUBE_FRAD, numeric ID, or \"ID,VECTOR_X\" for one component). Vectors are keyed on all three components. easing shapes the segment that starts at a key: a name, or cubic-bezier numbers x1,y1,x2,y2; without it Cinema 4D uses its smooth default. replace removes the existing keys of that parameter first. before and after repeat the animation outside its keys.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "channel": {
+          "type": "string",
+          "enum": [
+            "position",
+            "position.x",
+            "position.y",
+            "position.z",
+            "rotation",
+            "rotation.x",
+            "rotation.y",
+            "rotation.z",
+            "scale",
+            "scale.x",
+            "scale.y",
+            "scale.z"
+          ]
+        },
+        "parameter": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            }
+          ]
+        },
+        "keys": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "properties": {
+              "frame": {
+                "type": "integer"
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  }
+                ]
+              },
+              "easing": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "linear",
+                      "step",
+                      "ease_in",
+                      "ease_out",
+                      "ease_in_out",
+                      "overshoot",
+                      "anticipate"
+                    ]
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 4,
+                    "maxItems": 4
+                  }
+                ]
+              }
+            },
+            "required": [
+              "frame",
+              "value"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "easing": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "linear",
+                "step",
+                "ease_in",
+                "ease_out",
+                "ease_in_out",
+                "overshoot",
+                "anticipate"
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 4,
+              "maxItems": 4
+            }
+          ]
+        },
+        "before": {
+          "type": "string",
+          "enum": [
+            "off",
+            "constant",
+            "continue",
+            "repeat",
+            "offset_repeat",
+            "oscillate"
+          ]
+        },
+        "after": {
+          "type": "string",
+          "enum": [
+            "off",
+            "constant",
+            "continue",
+            "repeat",
+            "offset_repeat",
+            "oscillate"
+          ]
+        },
+        "replace": {
+          "type": "boolean"
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128,
+          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+        }
+      },
+      "required": [
+        "id",
+        "keys"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
     "name": "remove_keyframe",
     "title": "Remove Keyframe",
     "description": "Remove one key from an existing animation track using its index.",
@@ -1421,7 +1588,7 @@
   {
     "name": "set_mesh_selection",
     "title": "Set Mesh Selection",
-    "description": "Replace point or polygon component selection on editable polygon geometry.",
+    "description": "Replace point or polygon component selection on editable polygon geometry. An edge index is polygon index * 4 + side (0-3).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1432,6 +1599,7 @@
           "type": "string",
           "enum": [
             "points",
+            "edges",
             "polygons"
           ]
         },
@@ -1684,7 +1852,7 @@
   {
     "name": "merge_scene_file",
     "title": "Merge Scene File",
-    "description": "Merge a user-approved trusted .c4d file into the active scene with undo.",
+    "description": "Import a user-approved trusted file into the active scene with undo: c4d, fbx, obj, abc, usd, usda, usdc, usdz, gltf, glb or stl. Returns the added top-level objects.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1832,9 +2000,50 @@
     "write": false
   },
   {
+    "name": "export_scene",
+    "title": "Export Scene",
+    "description": "Export the active scene, or only the given objects with their children, to fbx, obj, abc, usda, usdc, usdz, gltf, glb or stl, chosen by the file extension. Never overwrites. Exports the current frame unless animation is true; then start and end default to the timeline.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 1000
+        },
+        "animation": {
+          "type": "boolean"
+        },
+        "start": {
+          "type": "integer"
+        },
+        "end": {
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128,
+          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
     "name": "start_render",
     "title": "Start Render",
-    "description": "Queue an isolated single-frame PNG render in a new subfolder, using a scene snapshot. Refuses to alter other render queue jobs.",
+    "description": "Queue an isolated single-frame render (PNG by default) in a new subfolder, using a scene snapshot. Refuses to alter other render queue jobs. passes adds render passes (Redshift AOVs or Standard multi-passes) as one layered 32-bit EXR per frame, or as separate files with separate_passes; \"scene\" keeps the passes already set up in the scene.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1853,6 +2062,51 @@
           "type": "integer",
           "minimum": 16,
           "maximum": 8192
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "png",
+            "exr",
+            "tif",
+            "jpg"
+          ]
+        },
+        "bit_depth": {
+          "type": "integer",
+          "enum": [
+            8,
+            16,
+            32
+          ]
+        },
+        "alpha": {
+          "type": "boolean"
+        },
+        "passes": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "enum": [
+              "scene",
+              "depth",
+              "normals",
+              "motion_vectors",
+              "ambient_occlusion",
+              "diffuse",
+              "specular",
+              "reflections",
+              "refractions",
+              "global_illumination",
+              "shadows",
+              "emission",
+              "cryptomatte"
+            ]
+          }
+        },
+        "separate_passes": {
+          "type": "boolean"
         },
         "request_id": {
           "type": "string",
@@ -1871,7 +2125,7 @@
   {
     "name": "start_queued_render",
     "title": "Start Queued Render",
-    "description": "Queue an isolated PNG sequence into a new subfolder. Refuses when any other render queue entry is present.",
+    "description": "Queue an isolated image sequence (PNG by default) or an mp4 video into a new subfolder. Refuses when any other render queue entry is present. passes adds render passes (Redshift AOVs or Standard multi-passes) as one layered 32-bit EXR per frame, or as separate files with separate_passes; \"scene\" keeps the passes already set up in the scene.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1890,6 +2144,52 @@
           "type": "integer",
           "minimum": 16,
           "maximum": 8192
+        },
+        "bit_depth": {
+          "type": "integer",
+          "enum": [
+            8,
+            16,
+            32
+          ]
+        },
+        "alpha": {
+          "type": "boolean"
+        },
+        "passes": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "enum": [
+              "scene",
+              "depth",
+              "normals",
+              "motion_vectors",
+              "ambient_occlusion",
+              "diffuse",
+              "specular",
+              "reflections",
+              "refractions",
+              "global_illumination",
+              "shadows",
+              "emission",
+              "cryptomatte"
+            ]
+          }
+        },
+        "separate_passes": {
+          "type": "boolean"
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "png",
+            "exr",
+            "tif",
+            "jpg",
+            "mp4"
+          ]
         },
         "start": {
           "type": "integer"
@@ -1916,7 +2216,7 @@
   {
     "name": "render_to_file_blocking",
     "title": "Render To File Blocking",
-    "description": "Queue a single-frame snapshot and wait on the MCP client for the owned job; Cinema 4D is not intentionally blocked.",
+    "description": "Queue a single-frame snapshot and wait on the MCP client for the owned job; Cinema 4D is not intentionally blocked. passes adds render passes (Redshift AOVs or Standard multi-passes) as one layered 32-bit EXR per frame, or as separate files with separate_passes; \"scene\" keeps the passes already set up in the scene.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1935,6 +2235,51 @@
           "type": "integer",
           "minimum": 16,
           "maximum": 8192
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "png",
+            "exr",
+            "tif",
+            "jpg"
+          ]
+        },
+        "bit_depth": {
+          "type": "integer",
+          "enum": [
+            8,
+            16,
+            32
+          ]
+        },
+        "alpha": {
+          "type": "boolean"
+        },
+        "passes": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "enum": [
+              "scene",
+              "depth",
+              "normals",
+              "motion_vectors",
+              "ambient_occlusion",
+              "diffuse",
+              "specular",
+              "reflections",
+              "refractions",
+              "global_illumination",
+              "shadows",
+              "emission",
+              "cryptomatte"
+            ]
+          }
+        },
+        "separate_passes": {
+          "type": "boolean"
         },
         "request_id": {
           "type": "string",
@@ -2160,7 +2505,7 @@
   {
     "name": "send_modeling_command",
     "title": "Send Modeling Command",
-    "description": "Create an editable snapshot of an existing object without replacing the original.",
+    "description": "Model an object. make_editable, current_state (with deformers applied) and connect (an object with its children as one mesh) add a new object and keep the original. All others edit an editable polygon object in place and use selection, set with set_mesh_selection. subdivide: levels, smooth. optimize: tolerance; welds points. mirror: axis, offset, tolerance; adds the mirrored half in object space. extrude, inset, bevel: offset (bevel also levels), group keeps neighbouring polygons together. split copies nothing: it moves the selected polygons into a new object.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2170,11 +2515,62 @@
         "command": {
           "type": "string",
           "enum": [
-            "make_editable"
+            "make_editable",
+            "current_state",
+            "connect",
+            "subdivide",
+            "triangulate",
+            "untriangulate",
+            "optimize",
+            "reverse_normals",
+            "align_normals",
+            "mirror",
+            "extrude",
+            "inset",
+            "bevel",
+            "split",
+            "disconnect",
+            "delete",
+            "melt"
           ]
         },
         "name": {
           "type": "string"
+        },
+        "selection": {
+          "type": "string",
+          "enum": [
+            "all",
+            "points",
+            "edges",
+            "polygons"
+          ]
+        },
+        "offset": {
+          "type": "number"
+        },
+        "levels": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 6
+        },
+        "smooth": {
+          "type": "boolean"
+        },
+        "tolerance": {
+          "type": "number",
+          "minimum": 0
+        },
+        "axis": {
+          "type": "string",
+          "enum": [
+            "x",
+            "y",
+            "z"
+          ]
+        },
+        "group": {
+          "type": "boolean"
         },
         "request_id": {
           "type": "string",
@@ -2185,8 +2581,7 @@
       },
       "required": [
         "id",
-        "command",
-        "name"
+        "command"
       ],
       "additionalProperties": false
     },

@@ -1,9 +1,9 @@
 """Bridge logic, HTTP transport and MCP adapter, end to end but without Cinema 4D."""
-import asyncio, base64, json, os, socket, sys, tempfile, threading, time, unittest
+import asyncio, base64, json, os, shutil, socket, subprocess, sys, tempfile, threading, time, unittest
 from pathlib import Path
 from unittest import mock
 sys.path[:0]=[str(Path(__file__).resolve().parent),str(Path(__file__).resolve().parents[1])]
-import fake_c4d, install, server
+import fake_c4d, install, server, update
 
 def free_port():
     with socket.socket() as s:s.bind(("127.0.0.1",0));return s.getsockname()[1]
@@ -79,13 +79,43 @@ class Logic(Base):
             GetElementCount=lambda q:len(q.items);GetElement=lambda q,i:q.items[i];GetElementStatus=lambda q,i:q.status
             IsRendering=lambda q:q.busy;GetTextureError=lambda q:False;DelFile=lambda q,f:q.items.remove(f) or True
         q=Queue();self.p.render_queue=lambda:q
-        self.p.RENDER_JOBS["j"]={"snapshot":str(snap),"directory":str(folder),"mode":"start_queued_render","state":"submitted","files":[],"message":"","engine":"standard","frames":4,"started":time.monotonic()-10,"finished":None,"temporary":True,"released":False}
+        self.p.RENDER_JOBS["j"]={"snapshot":str(snap),"directory":str(folder),"mode":"start_queued_render","state":"submitted","files":[],"pass_files":[],"passes":False,"format":"png","message":"","engine":"standard","frames":4,"started":time.monotonic()-10,"finished":None,"temporary":True,"released":False}
         (folder/"frame0001.png").write_text("x");(folder/"frame0002.png").write_text("")
         self.p.refresh_render("j");view=self.p.render_view("j")
         self.assertEqual((view["state"],view["frames_done"],view["progress"]),("progress",1,0.25));self.assertGreater(view["eta_seconds"],25)
         q.busy=False;q.status=self.c4d.RM_FINISHED;self.p.refresh_render("j")
         self.assertEqual((q.items,snap.exists(),self.p.RENDER_JOBS["j"]["released"]),([],False,True))
         self.p.refresh_render("j");self.assertEqual(self.p.render_view("j")["state"],"finished")
+    def test_video_counts_only_when_finished(self):
+        folder=Path(self.temp.name);(folder/"frame.mp4").write_text("x")
+        job={"snapshot":"s","directory":str(folder),"mode":"start_queued_render","state":"submitted","files":[],"pass_files":[],"passes":False,"format":"mp4","message":"","engine":"standard","frames":30,"started":time.monotonic(),"finished":None,"temporary":False,"released":False}
+        class Queue:
+            status=self.c4d.RM_PROGRESS
+            GetElementCount=lambda q:1;GetElement=lambda q,i:"s";GetElementStatus=lambda q,i:q.status
+        q=Queue();self.p.render_queue=lambda:q;self.p.RENDER_JOBS["v"]=job
+        self.p.refresh_render("v");self.assertEqual(self.p.render_view("v")["frames_done"],0)
+        q.status=self.c4d.RM_FINISHED;self.p.refresh_render("v");self.assertEqual(self.p.render_view("v")["frames_done"],30)
+        with self.assertRaisesRegex(ValueError,"video"):self.p.render_image("v",-1,512)
+    def test_easing_names_and_numbers(self):
+        for name in self.p.EASINGS:self.assertEqual(len(self.p.easing_curve(name)),4)
+        self.assertEqual((self.p.easing_curve(None),self.p.easing_curve("step"),self.p.easing_curve([0,-1,1,2])),(None,"step",(0,-1,1,2)))
+        with self.assertRaises(ValueError):self.p.easing_curve([1.2,0,1,1])
+        schema=next(t for t in self.p.CATALOG if t["name"]=="animate_parameter")["inputSchema"]["properties"]["easing"]["anyOf"][0]["enum"]
+        self.assertEqual(set(schema),set(self.p.EASINGS)|{"step"})
+    def test_catalog_matches_plugin_tables(self):
+        props={t["name"]:t["inputSchema"]["properties"] for t in self.p.CATALOG}
+        self.assertEqual(set(props["start_queued_render"]["format"]["enum"]),set(self.p.FORMATS))
+        self.assertEqual(set(props["start_render"]["passes"]["items"]["enum"]),set(self.p.PASSES)|{"scene"})
+        self.assertEqual(set(props["animate_parameter"]["after"]["enum"]),set(self.p.LOOPS))
+    def test_update_messages_and_daily_check(self):
+        base={"current":"0.7.0","latest":"0.8.0","available":True,"commit":"a"*40,"notes":["First"],"blocked":None}
+        self.assertEqual([self.p.update_view(i)[0] for i in (base,{**base,"blocked":"why"},{**base,"available":False})],["available","blocked","current"])
+        self.assertIn("First",self.p.update_question(base))
+        self.assertTrue(self.p.update_due());self.p.update_settings(daily=False);self.assertFalse(self.p.update_due());self.p.update_settings(daily=True)
+        self.p.updater=lambda *a:{**base};self.p.start_update().join();self.assertEqual((self.p.UPDATE["state"],self.p.UPDATE["info"]["latest"]),("available","0.8.0"));self.assertFalse(self.p.update_due())
+        self.p.UPDATE["checked"]-=self.p.UPDATE_EVERY;self.assertTrue(self.p.update_due())
+        def fail(*a):raise RuntimeError("no network")
+        self.p.updater=fail;self.p.start_update().join();self.assertEqual((self.p.UPDATE["state"],self.p.UPDATE["info"]),("error",None))
     def test_only_own_leftovers_leave_the_queue(self):
         mine=["/a/MooshMCP-0123456789ab/snapshot.c4d","C:\\p\\.moosh-mcp-0123456789ab.c4d"]
         others=["/a/shot.c4d","/a/MooshMCP-final/snapshot.c4d","/a/MooshMCP-0123456789ab/snapshot.c4d.bak","/a/my MooshMCP-0123456789ab.c4d"]
@@ -200,5 +230,49 @@ class Installer(unittest.TestCase):
                 dest=install.install(found[0]);(dest/"tools.json").write_text("old");install.install(found[0])
             self.assertEqual((found[0]/"Moosh MCP backups").glob("*/tools.json").__next__().read_text(),"old")
             self.assertTrue((dest/"res/start.png").is_file());self.assertNotEqual((dest/"tools.json").read_text(encoding="utf-8"),"old")
+
+class Updates(unittest.TestCase):
+    """update.py against throwaway git repositories; the plugin is installed into a temporary folder."""
+    def git(self,*args,cwd=None):
+        r=subprocess.run(["git","-c","user.name=t","-c","user.email=t@example.invalid","-c","commit.gpgsign=false","-c","tag.gpgsign=false",*args],cwd=str(cwd or self.author),capture_output=True,text=True)
+        self.assertEqual(r.returncode,0,r.stderr);return r.stdout.strip()
+    def release(self,number,tag=None,broken=False):
+        for f in update.FILES:
+            path=self.author/f;path.write_text(f'VERSION="{number}"\n',encoding="utf-8")
+        (self.author/"tests/test_bridge.py").write_text("raise SystemExit('broken')" if broken else "",encoding="utf-8")
+        self.git("add","-A");self.git("commit","-qm",f"Release {number}");self.git("tag",tag or "v"+number);self.git("push","-q","origin","main","--tags")
+        return self.git("rev-parse","HEAD")
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory(ignore_cleanup_errors=True);self.addCleanup(temp.cleanup);base=Path(temp.name).resolve()
+        self.author=base/"author";(self.author/"plugin/Moosh MCP/res").mkdir(parents=True);(self.author/"tests").mkdir()
+        (self.author/"tests/test_catalog.py").write_text("");(self.author/"plugin/Moosh MCP/tools.json").write_text("[]");(self.author/"plugin/Moosh MCP/res/x.png").write_text("x")
+        (self.author/"requirements.lock.txt").write_text("");shutil.copy(install.__file__,self.author/"install.py")
+        self.git("init","-q","-b","main");self.git("config","core.autocrlf","false");self.git("init","-q","--bare",str(base/"remote.git"));self.git("remote","add","origin",str(base/"remote.git"))
+        self.old=self.release("0.7.0")
+        self.git("clone","-q","-b","main","-c","core.autocrlf=false",str(base/"remote.git"),str(base/"clone"),cwd=base)
+        self.prefs=base/"C4D";(self.prefs/"prefs").mkdir(parents=True)
+        for name,value in (("ROOT",base/"clone"),("STATE",base/"state/update.json")):
+            patch=mock.patch.object(update,name,value);patch.start();self.addCleanup(patch.stop)
+    def installed(self):return (self.prefs/"plugins/Moosh MCP/moosh_bridge.pyp").read_text(encoding="utf-8").strip()
+    def test_update_and_rollback(self):
+        self.assertFalse(update.check()["available"])
+        new=self.release("0.10.0");found=update.check()
+        self.assertEqual((found["latest"],found["commit"],found["notes"],found["blocked"]),("0.10.0",new,["Release 0.10.0"],None))
+        self.assertEqual(update.apply("0.10.0",new,self.prefs)["to"],"0.10.0")
+        self.assertEqual((update.version(update.ROOT),self.installed()),("0.10.0",'VERSION="0.10.0"'));self.assertFalse(update.check()["available"])
+        self.assertEqual(update.rollback(self.prefs)["to"],"0.7.0");self.assertEqual(self.installed(),'VERSION="0.7.0"')
+        with self.assertRaisesRegex(update.Refused,"no update to undo"):update.rollback(self.prefs)
+    def refused(self,words,number,commit):
+        with self.assertRaisesRegex(update.Refused,words):update.apply(number,commit,self.prefs)
+        self.assertEqual(self.git("rev-parse","HEAD",cwd=update.ROOT),self.old);self.assertFalse((self.prefs/"plugins").exists())
+        self.assertEqual(len(self.git("worktree","list",cwd=update.ROOT).splitlines()),1)
+    def test_broken_version_changes_nothing(self):self.refused("failed tests/test_bridge.py","0.8.0",self.release("0.8.0",broken=True))
+    def test_tag_must_match_version(self):self.refused("contains version 0.8.0","0.9.0",self.release("0.8.0",tag="v0.9.0"))
+    def test_changed_tag_is_refused(self):self.release("0.8.0");self.refused("changed since","0.8.0","0"*40)
+    def test_own_work_is_never_touched(self):
+        new=self.release("0.8.0")
+        self.git("switch","-qc","feature",cwd=update.ROOT);self.refused("branch feature","0.8.0",new)
+        self.git("switch","-q","main",cwd=update.ROOT);(update.ROOT/"requirements.lock.txt").write_text("# mine");self.refused("not committed","0.8.0",new)
+        self.assertEqual((update.ROOT/"requirements.lock.txt").read_text(),"# mine")
 
 if __name__=="__main__":unittest.main()
