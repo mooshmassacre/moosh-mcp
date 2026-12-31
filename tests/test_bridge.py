@@ -101,8 +101,9 @@ class Logic(Base):
     def test_panel_texts_before_any_activity(self):
         self.assertEqual(self.p.panel_texts(),("Stopped","No client connected","No jobs yet","No activity yet"))
     def test_state_folder_without_uid(self):
-        with mock.patch.object(os,"getuid",create=True) as uid:
-            del os.getuid;self.p.ensure_state_dir();self.assertTrue(self.p.STATE_DIR.is_dir())
+        if hasattr(os,"getuid"):   # Windows never has it
+            self.addCleanup(setattr,os,"getuid",os.getuid);del os.getuid
+        self.p.ensure_state_dir();self.assertTrue(self.p.STATE_DIR.is_dir())
 
 class Transport(Base):
     """The real HTTP server and adapter; a thread plays Cinema 4D's main thread."""
