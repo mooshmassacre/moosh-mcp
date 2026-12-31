@@ -9,3 +9,6 @@ tests/render-*.json
 *.log
 connection.json
 *.c4d
+
+# Local macOS installer builds
+.build/

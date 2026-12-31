@@ -51,9 +51,11 @@ The comparison is based on the [reviewed original inventory](reference_inventory
 
 ## Install
 
-Requires Cinema 4D 2027 and Python 3. The current release has been exercised on macOS Apple Silicon; Windows live validation is pending.
+**[Download the macOS installer (Apple Silicon)](https://github.com/mooshmassacre/moosh-mcp/releases/latest)**
 
-Clone the repository, then run from its root:
+The native installer includes its own Python runtime and dependencies; no Terminal or administrator privileges required. It discovers Cinema 4D 2027, supports a configured custom plugin search path, and preserves previous installations. Close Cinema 4D before installing. The current package is ad-hoc signed, not Apple-notarized. See the [installer guide](macos-installer/README.md) for details and standalone updates.
+
+For manual installation, requires Cinema 4D 2027 and Python 3. Windows live validation is pending. Clone the repository, then run from its root:
 
 **macOS**
 
@@ -108,7 +110,7 @@ The 0.9.0 release passed all 14 offline suites on macOS, Windows and Linux. Its 
 ## Roadmap
 
 - **Next:** complete native self-tests on macOS and Windows; validate Octane and Redshift production workflows.
-- **Installation:** finalize the native macOS installer, then Windows packaging and standalone updates.
+- **Installation:** validate the native macOS installer end-to-end, then Windows packaging and standalone updates.
 - **Production:** expand renderer-specific material graphs, asset workflows, render diagnostics and recovery.
 - **SDK research:** investigate native integration for exact viewport capture and Picture Viewer history.
 
