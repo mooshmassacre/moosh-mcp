@@ -1,5 +1,5 @@
 """stdio MCP adapter: forwards tool calls to the bridge plugin inside Cinema 4D."""
-import asyncio, base64, difflib, hashlib, json, os, sys, time, uuid
+import asyncio, base64, difflib, hashlib, json, os, shutil, subprocess, sys, threading, time, uuid
 from pathlib import Path
 from urllib.request import ProxyHandler, Request, build_opener
 from urllib.error import HTTPError, URLError
@@ -76,12 +76,20 @@ def post(name,args,rid=None,timeout=12):
     except OSError as exc:raise Pending(str(exc) or type(exc).__name__) from None
     try:answer=json.loads(raw)
     except ValueError:raise RuntimeError(f"Bridge answered HTTP {status} without a readable message") from None
-    if answer.get("ok") is True:return answer.get("result")
+    if answer.get("ok") is True:
+        if name!="list_jobs":restart.heard()   # that one answers even while the program is frozen
+        return answer.get("result")
     message=answer.get("error") or f"HTTP {status}"
     if status==202:raise Pending(message)
     if status==504:raise Busy(message+" If it stays like this, offer the person force_restart_cinema4d.")
     if status==401:raise RuntimeError("The bridge rejected this session's token. Restart Moosh MCP in Cinema 4D.")
     raise RuntimeError(message)
+
+def bridge_process():
+    try:return json.loads(CONFIG.read_text(encoding="utf-8")).get("pid")
+    except (OSError,ValueError,AttributeError):return None
+QUESTION_SECONDS=5                # how often a waiting call looks whether Cinema 4D asks something
+ASKS_THE_PERSON={"restart_cinema4d"}   # these open a question themselves and wait for it
 
 def invoke(name,args,rid=None,wait=600,report=None):
     """Run one call. A lost or slow answer is looked up by ID; the call is never sent twice."""
@@ -92,10 +100,17 @@ def invoke(name,args,rid=None,wait=600,report=None):
             if name in SESSION_ONLY:raise
             restart.open_closed(post,report)
         return post(name,args,rid)
+    except Busy as exc:
+        question=restart.waiting_question(bridge_process())
+        if question:raise Busy(f"{name} did not run. {question}") from None
+        raise
     except Pending as exc:reason=str(exc)
-    deadline=time.monotonic()+wait;unknown=0
+    deadline=time.monotonic()+wait;unknown=0;look=time.monotonic()+QUESTION_SECONDS
     while time.monotonic()<deadline:
         time.sleep(0.5)
+        if name not in ASKS_THE_PERSON and time.monotonic()>=look:
+            look=time.monotonic()+QUESTION_SECONDS;question=restart.waiting_question(bridge_process())
+            if question:raise RuntimeError(f"{question} {name} was sent and is not finished. After the answer poll get_request_status with request_id {rid}; do not send it again.")
         try:state=post("get_request_status",{"request_id":rid})
         except Pending:continue
         if state["state"]=="finished":return state["result"]
@@ -171,12 +186,59 @@ def visible_catalog():
         except (OSError,ValueError,AttributeError):pass
     return CAT
 
+def allowed(name):
+    """For tools that are answered here, where the plugin cannot check the profile."""
+    if name not in {t["name"] for t in visible_catalog()}:raise PermissionError(f"{name} is disabled by the current profile")
 def restart_request(report):
     """Handled here: a frozen Cinema 4D cannot restart itself."""
-    if "force_restart_cinema4d" not in {t["name"] for t in visible_catalog()}:raise PermissionError("force_restart_cinema4d is disabled by the current profile")
-    try:pid=json.loads(CONFIG.read_text(encoding="utf-8")).get("pid")
-    except (OSError,ValueError,AttributeError):pid=None
-    return restart.force_restart(post,(Busy,Pending),pid,report)
+    allowed("force_restart_cinema4d");return restart.force_restart(post,(Busy,Pending),bridge_process(),report)
+DIALOGS=("list_dialogs","answer_dialog")
+def dialog_request(name,args):
+    """Handled here: an open question holds Cinema 4D and with it the bridge."""
+    allowed(name);return getattr(restart,name)(**args,pid=bridge_process())
+
+ON_COPY=("measure_scene","test_on_copy")
+BENCH_SECONDS=900
+C4DPY=("c4dpy","c4dpy.exe")
+BENCH=threading.Lock()   # two at once would spoil each other's times
+def run_on_copy(name,args,report):
+    """Cinema 4D writes a snapshot; a second Cinema 4D without a window works on it and is closed again."""
+    with BENCH:
+        job=invoke(name,args,None,600,report);folder=Path(job["folder"]).resolve()
+        if folder.parent!=(STATE/"bench").resolve() or Path(job["python"]).name not in C4DPY:raise RuntimeError("Unexpected location for the copy")
+        process=None
+        try:
+            command=[job["python"],str(folder/"worker.py")]+([f"g_additionalModulePath={job['modules']}"] if job["modules"] else [])
+            env={k:v for k,v in os.environ.items() if not k.startswith("PYTHON")};answer=folder/"result.json";start=time.monotonic()
+            with open(folder/"log.txt","wb") as log:
+                process=subprocess.Popen(command,cwd=str(folder),env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+            while not answer.exists() and process.poll() is None:
+                waited=time.monotonic()-start
+                if waited>BENCH_SECONDS:raise RuntimeError(f"{name} took longer than {BENCH_SECONDS} s and was stopped. The open project is unchanged. Use fewer frames, a smaller picture or look=shape.")
+                if report and int(waited*2)%4==0:report(None,f"{name}: working on a copy, {waited:.0f} s")
+                time.sleep(0.25)
+            if not answer.exists():
+                tail=" ".join((folder/"log.txt").read_text(encoding="utf-8",errors="replace").split())[-400:]
+                raise RuntimeError(f"The Cinema 4D without a window closed unexpectedly (code {process.returncode}). The open project is unchanged. Last output: {tail}")
+            data=json.loads(answer.read_text(encoding="utf-8"))
+            if not data["ok"]:raise RuntimeError(data["error"].rstrip(".")+". This happened on a copy; the open project is unchanged.")
+            images=[types.ImageContent(type="image",data=base64.b64encode((folder/Path(n).name).read_bytes()).decode(),mimeType="image/png") for n in data.get("images",[])]
+            return data["result"],images
+        finally:
+            if process is not None and process.poll() is None:
+                try:process.wait(2)   # it ends itself right after the answer
+                except subprocess.TimeoutExpired:process.kill();process.wait()
+            shutil.rmtree(folder,ignore_errors=True)
+
+def restart_normally(args,rid,report):
+    """The person decides in Cinema 4D; this waits for the new session and says what is open again."""
+    before=invoke("ping",{},None,600,report)["session_id"]
+    answer=invoke("restart_cinema4d",args,rid,600,report)
+    if not answer["restarting"]:return answer
+    result={"restarted":True,"expected_projects":answer["reopens"],"not_reopened":answer["not_reopened"]}
+    if not restart.wait_new_session(post,before,report):
+        return {**result,"bridge_connected":False,"instruction":restart.waiting_question() or "Cinema 4D is not answering yet. It may be asking the person something, or the bridge must be started in the Moosh MCP panel."}
+    return {**result,"bridge_connected":True,"documents":invoke("list_documents",{},None,120,report),"instruction":"All earlier IDs are invalid."}
 
 @server.list_tools()
 async def list_tools():
@@ -229,6 +291,9 @@ async def run_tool(name,arguments):
     look=args.pop("preview",None) if name=="apply_edits" else None
     rid=args.pop("request_id",None) if name in WRITES else None
     if name=="force_restart_cinema4d":result=await asyncio.to_thread(restart_request,report)
+    elif name in DIALOGS:result=await asyncio.to_thread(dialog_request,name,args)
+    elif name in ON_COPY:result,images=await asyncio.to_thread(run_on_copy,name,args,report)
+    elif name=="restart_cinema4d":result=await asyncio.to_thread(restart_normally,args,rid,report)
     elif name=="get_render_image":
         result,image=await asyncio.to_thread(load_image,args);images=[image]
     else:result=await asyncio.to_thread(invoke,name,args,rid,600,report)
@@ -258,6 +323,7 @@ async def heartbeat():
 
 async def main():
     beat=asyncio.create_task(heartbeat())
+    threading.Thread(target=restart.Watch(post,(Busy,Pending)).run,name="MooshWatch",daemon=True).start()
     try:
         async with stdio_server() as (r,w):
             await server.run(r,w,server.create_initialization_options())

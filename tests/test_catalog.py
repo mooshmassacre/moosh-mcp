@@ -8,7 +8,7 @@ subprocess.run([sys.executable,str(root/"build_catalog.py")],check=True,stdout=s
 assert before==(text("plugin/Moosh MCP/tools.json"),text("coverage.json")),"tools.json is stale: run build_catalog.py"
 catalog=json.loads(before[0]);coverage=json.loads(before[1])
 names=[x["name"] for x in catalog]
-assert len(names)==len(set(names))==86
+assert len(names)==len(set(names))==93
 assert set(coverage["original_inventory"]) <= set(names)
 assert not coverage["pending"]
 sources={f:text(f) for f in ["build_catalog.py","install.py","server.py","update.py","plugin/Moosh MCP/moosh_bridge.pyp"]}

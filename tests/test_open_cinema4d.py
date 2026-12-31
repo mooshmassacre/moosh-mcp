@@ -21,6 +21,8 @@ class Opening(unittest.TestCase):
             for name,value in values.items():
                 p=mock.patch.object(target,name,value);p.start();self.addCleanup(p.stop)
         p=mock.patch.object(restart,"time",mock.Mock(monotonic=lambda:self.now,sleep=sleep));p.start();self.addCleanup(p.stop)
+        folder=tempfile.TemporaryDirectory();self.addCleanup(folder.cleanup)
+        p=mock.patch.object(restart,"STATE",Path(folder.name));p.start();self.addCleanup(p.stop)
         self.age=9999
     def test_closed_program_is_opened_and_the_call_runs_once(self):
         self.assertEqual(server.invoke("create_entity",{"name":"A"},"request-1"),{"name":"create_entity"})

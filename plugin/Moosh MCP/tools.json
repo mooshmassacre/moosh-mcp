@@ -14,7 +14,7 @@
   {
     "name": "force_restart_cinema4d",
     "title": "Force Restart Cinema4D",
-    "description": "Restart Cinema 4D when it is frozen. Use it only after calls keep failing because Cinema 4D does not answer. It first waits about 45 s for any sign of life and refuses if Cinema 4D responds. Then the person decides in a system dialog, because unsaved changes are lost; without an answer nothing is closed. Afterwards it opens Cinema 4D again and waits for the bridge.",
+    "description": "Restart Cinema 4D when it is frozen: calls keep failing, or a render in any engine still runs a minute after stop_render. Refuses if Cinema 4D responds within 45 s. The person decides in a dialog, because unsaved changes are lost. A frozen render started here needs no answer: the adapter restarts it by itself after 5 to 15 min and reopens copies of the projects.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -30,9 +30,122 @@
     "group": "system"
   },
   {
+    "name": "list_dialogs",
+    "title": "List Dialogs",
+    "description": "Read the questions that hold Cinema 4D, such as \"Save changes before quitting?\". Use when calls stay busy.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "write": false,
+    "group": "system"
+  },
+  {
+    "name": "answer_dialog",
+    "title": "Answer Dialog",
+    "description": "Press a button of a list_dialogs question. Except for Cancel or an only button, ask the person first; person_chose means they named it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "dialog": {
+          "type": "string"
+        },
+        "button": {
+          "type": "string"
+        },
+        "person_chose": {
+          "type": "boolean"
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "dialog",
+        "button"
+      ],
+      "additionalProperties": false
+    },
+    "write": true,
+    "group": "system"
+  },
+  {
+    "name": "restart_cinema4d",
+    "title": "Restart Cinema4D",
+    "description": "Restart Cinema 4D normally, for example to load a plugin that get_plugin_status reports as changed. The person is asked first, then about each project with unsaved changes. Saved projects are opened again, and the answer comes when the bridge is back. All IDs are new afterwards. If Cinema 4D is frozen use force_restart_cinema4d.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Shown to the person."
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false
+    },
+    "write": true,
+    "group": "system"
+  },
+  {
+    "name": "get_plugin_status",
+    "title": "Get Plugin Status",
+    "description": "Compare the installed plugins with what Cinema 4D loaded when it started: current, changed_on_disk, new_on_disk or removed, and whether a restart is needed. registered lists what each plugin added; an empty list for a current plugin means that it failed to load or adds nothing.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "write": false,
+    "group": "system"
+  },
+  {
+    "name": "run_plugin_command",
+    "title": "Run Plugin Command",
+    "description": "Run one command of an installed plugin, by name or ID from list_plugins with type=command. The person is asked once per plugin and session. The call waits while the command shows a dialog. Commands of Cinema 4D itself are not available here.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            }
+          ]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "write": true,
+    "group": "system"
+  },
+  {
     "name": "list_documents",
     "title": "List Documents",
-    "description": "List documents currently open, with handles and active status.",
+    "description": "List documents currently open, with handles, file path, active status and unsaved changes.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -40,6 +153,128 @@
     },
     "write": false,
     "group": "document"
+  },
+  {
+    "name": "measure_scene",
+    "title": "Measure Scene",
+    "description": "Measure what makes a scene slow, on a copy in a Cinema 4D without a window: time per frame, points and polygons, which objects are recalculated each frame and how much time a frame saves when each is off (including what depends on it). graph=<object ID> measures the geometry stages of a Scene Nodes object instead. Default: 10 frames from the current one, at most 100. Drawing is not included.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "integer"
+        },
+        "end": {
+          "type": "integer"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "graph": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "write": false,
+    "group": "system"
+  },
+  {
+    "name": "test_on_copy",
+    "title": "Test On Copy",
+    "description": "Try edits without touching the open project. calls work as in apply_edits; against compares with another trusted .c4d file, such as an older version. Returns time per frame, points and polygons before and after, and two pictures of the current frame: first before, then after. IDs of the open project are valid in calls.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "calls": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "arguments": {
+                "type": "object"
+              },
+              "for_each": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "objects",
+                      "tags",
+                      "materials",
+                      "layers"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "type_id": {
+                    "type": "integer"
+                  },
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "against": {
+          "type": "string"
+        },
+        "trusted": {
+          "type": "boolean",
+          "const": true
+        },
+        "start": {
+          "type": "integer"
+        },
+        "end": {
+          "type": "integer"
+        },
+        "look": {
+          "type": "string",
+          "enum": [
+            "shape",
+            "draft",
+            "clay",
+            "render",
+            "none"
+          ],
+          "description": "shape (default): fast gray preview without materials. The others work as in render_preview_image and apply_edits and take longer."
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 1024
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 1024
+        }
+      },
+      "additionalProperties": false
+    },
+    "write": false,
+    "group": "system"
   },
   {
     "name": "get_document_settings",
@@ -464,10 +699,17 @@
   {
     "name": "list_plugins",
     "title": "List Plugins",
-    "description": "List registered object plugins by name/type; optional case-insensitive name filter.",
+    "description": "List registered object types (default), or with type=command the menu commands that installed plugins add, for run_plugin_command; optional case-insensitive name filter.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "object",
+            "command"
+          ]
+        },
         "query": {
           "type": "string"
         },
@@ -3836,7 +4078,7 @@
   {
     "name": "set_graph_port",
     "title": "Set Graph Port",
-    "description": "Set number, boolean, vector/RGB, \"#RRGGBB\" on color ports, or existing texture path on a node material port. For XPresso space=xpresso, port is a main:sub ID, unique main ID or #index, only writable described non-script inputs. Connected ports are refused unless replace_connection=true.",
+    "description": "Set number, boolean, vector/RGB, \"#RRGGBB\" on color ports, existing texture path, or text on colorspace (raw, srgb, auto or a name), tspace_id (UV tag name) and attribute ports of a node material. For XPresso space=xpresso, port is a main:sub ID, unique main ID or #index, only writable described non-script inputs. Connected ports are refused unless replace_connection=true.",
     "inputSchema": {
       "type": "object",
       "properties": {

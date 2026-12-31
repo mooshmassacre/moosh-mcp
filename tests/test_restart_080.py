@@ -1,15 +1,18 @@
 """After an update: restart now or later, and never lose unsaved projects."""
-import unittest
+import tempfile, unittest
+from pathlib import Path
 from fake_c4d import load
 
 class Project:
     def __init__(self,name,changed=True,saves=True):self.name=name;self.changed=changed;self.saves=saves
     def GetDocumentName(self):return self.name
+    def GetDocumentPath(self):return ""
     def GetChanged(self):return self.changed
 
 class Restart(unittest.TestCase):
     def setUp(self):
         self.p,self.c4d=load();self.projects=[];self.active=None;self.restarts=0;self.saved=[];self.messages=[];self.asked=[]
+        folder=tempfile.TemporaryDirectory();self.addCleanup(folder.cleanup);self.p.STATE_DIR=Path(folder.name)/"state"
         self.p.docs=lambda:list(self.projects)
         def activate(doc):self.active=doc
         self.c4d.documents.GetActiveDocument=lambda:self.active

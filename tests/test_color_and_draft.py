@@ -84,7 +84,7 @@ class Quality(Case):
     def setUp(self):
         super().setUp();self.post=Post();P="REDSHIFT_RENDERER_"
         self.k=lambda n:getattr(self.c4d,P+n)
-        self.post.update({self.k("UNIFIED_ADAPTIVE_ERROR_THRESHOLD"):.01,self.k("UNIFIED_MIN_SAMPLES"):4,self.k("UNIFIED_MAX_SAMPLES"):1024,self.k("BRUTE_FORCE_GI_NUM_RAYS"):256,self.k("PROGRESSIVE_RENDERING_NUM_PASSES"):1024,self.k("REFLECT_SAMPLES_ENABLED"):True})
+        self.post.update({self.k("UNIFIED_ADAPTIVE_ERROR_THRESHOLD"):.01,self.k("UNIFIED_MIN_SAMPLES"):4,self.k("UNIFIED_MAX_SAMPLES"):1024,self.k("BRUTE_FORCE_GI_NUM_RAYS"):256,self.k("PROGRESSIVE_RENDERING_NUM_PASSES"):1024,self.k("REFLECT_SAMPLES_ENABLED"):True,self.k("ENABLE_AUTOMATIC_SAMPLING"):False,self.k("CAUSTICS_BRUTE_FORCE_GI_NUM_RAYS"):256})
         rs=types.ModuleType("redshift");rs.FindAddVideoPost=lambda rd,_:self.post
         p=mock.patch.dict(sys.modules,redshift=rs);p.start();self.addCleanup(p.stop);self.engine="redshift"
         p=mock.patch.object(self.p,"render_engine",lambda _:self.engine);p.start();self.addCleanup(p.stop)
@@ -95,6 +95,12 @@ class Quality(Case):
     def test_draft_never_raises_a_lower_setting(self):
         self.post[self.k("UNIFIED_ADAPTIVE_ERROR_THRESHOLD")]=.5;self.post[self.k("UNIFIED_MAX_SAMPLES")]=16;self.p.set_draft(object())
         self.assertEqual((self.post[self.k("UNIFIED_ADAPTIVE_ERROR_THRESHOLD")],self.post[self.k("UNIFIED_MAX_SAMPLES")]),(.5,16))
+    def test_draft_switches_automatic_sampling_off(self):
+        """It is on in new scenes and ignores the limits: a can with drops rendered with up to 8192 samples."""
+        auto=self.k("ENABLE_AUTOMATIC_SAMPLING");self.post[auto]=True;self.post[self.k("UNIFIED_MAX_SAMPLES")]=16;self.p.set_draft(object())
+        self.assertIs(self.post[auto],False);self.assertEqual((self.post[self.k("UNIFIED_MIN_SAMPLES")],self.post[self.k("UNIFIED_MAX_SAMPLES")]),(4,64))   # the 16 was not in use
+    def test_draft_uses_fewer_rays_for_caustics(self):
+        rays=self.k("CAUSTICS_BRUTE_FORCE_GI_NUM_RAYS");self.post[rays]=256;self.p.set_draft(object());self.assertEqual(self.post[rays],64)
     def test_draft_needs_redshift(self):
         self.engine="standard"
         with self.assertRaisesRegex(ValueError,"Redshift.*standard"):self.p.set_draft(object())

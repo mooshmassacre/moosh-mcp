@@ -1,8 +1,11 @@
 """Minimal stand-in for the c4d module, so the bridge logic can be tested without Cinema 4D."""
-import importlib.machinery, importlib.util, sys, types, zlib
+import importlib.machinery, importlib.util, sys, tempfile, types, zlib
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+import restart
+restart.windows=lambda pid:[]   # no test looks at the questions of a real Cinema 4D
 class Module(types.ModuleType):
     """Unknown names become stable integers, like the constants of the real module."""
     def __getattr__(self,name):
@@ -27,6 +30,8 @@ class Node:
     def GetDown(self):return self.children[0] if self.children else None
     def GetTags(self):return []
     def GetFirstShader(self):return None
+    def GetCache(self):return None
+    def GetDeformCache(self):return None
 class RenderData(Node):
     """Its container is the only value here that an undo puts back."""
     def __init__(self):super().__init__("render data");self.data={}
@@ -95,4 +100,6 @@ def load():
     loader=importlib.machinery.SourceFileLoader("moosh_bridge",str(ROOT/"plugin/Moosh MCP/moosh_bridge.pyp"))
     plugin=importlib.util.module_from_spec(importlib.util.spec_from_loader("moosh_bridge",loader))
     loader.exec_module(plugin)
+    folder=tempfile.TemporaryDirectory();plugin.test_folder=folder   # never the folder of a real bridge
+    plugin.STATE_DIR=Path(folder.name)/"state";plugin.STATE_FILE=plugin.STATE_DIR/"connection.json"
     return plugin,c4d
