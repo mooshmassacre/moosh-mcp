@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+backups/
+tests/self-test-*.json
+tests/render-*.json
+.env
+*.log
+connection.json
+*.c4d

@@ -1,0 +1,1792 @@
+[
+  {
+    "name": "ping",
+    "title": "Ping",
+    "description": "Check the live bridge and Cinema 4D version, session, and write permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "list_documents",
+    "title": "List Documents",
+    "description": "List documents currently open, with handles and active status.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "get_document_settings",
+    "title": "Get Document Settings",
+    "description": "Read the active document timeline, fps and render dimensions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "list_entities",
+    "title": "List Entities",
+    "description": "List object hierarchy, tags, materials and layers in the active document. Handles are valid only in this bridge session. Limit prevents huge responses.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "all",
+            "objects",
+            "tags",
+            "materials",
+            "layers"
+          ]
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "get_entity_description",
+    "title": "Get Entity Description",
+    "description": "Read the entity name, type and available description parameter IDs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "get_parameters",
+    "title": "Get Parameters",
+    "description": "Read values of numeric description IDs. Nested IDs may be arrays of integers.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "id",
+        "parameters"
+      ],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "get_transform",
+    "title": "Get Transform",
+    "description": "Read relative position, rotation in radians, and scale.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "get_selection",
+    "title": "Get Selection",
+    "description": "List currently selected scene objects.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "list_layers",
+    "title": "List Layers",
+    "description": "Read layer hierarchy and flags.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "get_entity_layer",
+    "title": "Get Entity Layer",
+    "description": "Get the layer assigned to an entity.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "get_mesh",
+    "title": "Get Mesh",
+    "description": "Read polygon object point/polygon counts and bounded geometry data.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "include_geometry": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "list_user_data",
+    "title": "List User Data",
+    "description": "Read custom properties and their values.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "list_animation_tracks",
+    "title": "List Animation Tracks",
+    "description": "Read animation tracks and key counts.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "get_keyframes",
+    "title": "Get Keyframes",
+    "description": "Read time and scalar value of animation keys.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "track_index": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "track_index"
+      ],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "get_shader_tree",
+    "title": "Get Shader Tree",
+    "description": "Read shader hierarchy of an existing material.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "get_graph_spaces",
+    "title": "Get Graph Spaces",
+    "description": "Read node-space identifiers present on a material.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "list_plugins",
+    "title": "List Plugins",
+    "description": "List registered object plugins by name/type; optional case-insensitive name filter.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "create_entity",
+    "title": "Create Entity",
+    "description": "Insert a primitive, camera, light, null, or standard material. No Python-bearing entities.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "cube",
+            "sphere",
+            "plane",
+            "cylinder",
+            "cone",
+            "torus",
+            "capsule",
+            "null",
+            "camera",
+            "light",
+            "material"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "parent": {
+          "type": "string"
+        },
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "rotation": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "scale": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "set_transform",
+    "title": "Set Transform",
+    "description": "Set local transform of an object (rotation in radians); one undo step.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "position": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "rotation": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "scale": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "set_parameters",
+    "title": "Set Parameters",
+    "description": "Rename an entity or adjust explicitly supported numeric primitive parameters; arbitrary script/string properties are not allowed.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "values": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "set_selection",
+    "title": "Set Selection",
+    "description": "Replace object selection with listed handles.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "clone_entity",
+    "title": "Clone Entity",
+    "description": "Duplicate an object into the same hierarchy with a new name.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "move_in_hierarchy",
+    "title": "Move In Hierarchy",
+    "description": "Parent an existing object under another object or scene root, preserving world transform.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "parent"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "create_layer",
+    "title": "Create Layer",
+    "description": "Create a named scene layer under an optional layer parent.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "parent": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "set_entity_layer",
+    "title": "Set Entity Layer",
+    "description": "Assign an existing layer or clear assignment.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "layer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "layer"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "set_layer_flags",
+    "title": "Set Layer Flags",
+    "description": "Change visibility/render/manager/locked flags on a layer.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "flags": {
+          "type": "object",
+          "properties": {
+            "view": {
+              "type": "boolean"
+            },
+            "render": {
+              "type": "boolean"
+            },
+            "manager": {
+              "type": "boolean"
+            },
+            "locked": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "id",
+        "flags"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "set_document_settings",
+    "title": "Set Document Settings",
+    "description": "Change current frame, frame range, fps, and/or render dimensions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "fps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 240
+        },
+        "frame": {
+          "type": "integer"
+        },
+        "start": {
+          "type": "integer"
+        },
+        "end": {
+          "type": "integer"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 16384
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 16384
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "set_active_document",
+    "title": "Set Active Document",
+    "description": "Activate a document already open by its handle.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "new_document",
+    "title": "New Document",
+    "description": "Create and activate a blank document; leaves other documents untouched.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "undo",
+    "title": "Undo",
+    "description": "Undo the last bridge-owned change in the same active document, if no intervening document modifications occurred.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "get_render_status",
+    "title": "Get Render Status",
+    "description": "Inspect current render activity and the status of bridge-owned queue jobs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "run_batch",
+    "title": "Run Batch",
+    "description": "Execute a bounded list of read-only tool calls; no nested batches or edits.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "calls": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "arguments": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "name",
+              "arguments"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "calls"
+      ],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "set_keyframe",
+    "title": "Set Keyframe",
+    "description": "Insert or update a scalar key on an allowed transform channel (position, rotation, scale X/Y/Z). Values in local units/radians.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "channel": {
+          "type": "string",
+          "enum": [
+            "position.x",
+            "position.y",
+            "position.z",
+            "rotation.x",
+            "rotation.y",
+            "rotation.z",
+            "scale.x",
+            "scale.y",
+            "scale.z"
+          ]
+        },
+        "frame": {
+          "type": "integer"
+        },
+        "value": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "channel",
+        "frame",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "remove_keyframe",
+    "title": "Remove Keyframe",
+    "description": "Remove one key from an existing animation track using its index.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "track_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "key_index": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "track_index",
+        "key_index"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "remove_animation_track",
+    "title": "Remove Animation Track",
+    "description": "Remove an animation track with undo.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "track_index": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "track_index"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "add_user_data",
+    "title": "Add User Data",
+    "description": "Add a scalar, bool, or text custom property to an entity.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "float",
+            "integer",
+            "bool",
+            "text"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "remove_user_data",
+    "title": "Remove User Data",
+    "description": "Remove an existing user-data entry with undo.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "parameter": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "parameter"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "set_mesh",
+    "title": "Set Mesh",
+    "description": "Edit point positions of an existing polygon object, preserving topology.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "vertices": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "maxItems": 100000
+        }
+      },
+      "required": [
+        "id",
+        "vertices"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "set_mesh_selection",
+    "title": "Set Mesh Selection",
+    "description": "Replace point or polygon component selection on editable polygon geometry.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "points",
+            "polygons"
+          ]
+        },
+        "indices": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxItems": 100000
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "indices"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "list_mograph_clones",
+    "title": "List Mograph Clones",
+    "description": "Read bounded MoGraph clone matrix positions for an evaluated object.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "create_render_data",
+    "title": "Create Render Data",
+    "description": "Duplicate active render settings and activate the named copy; leaves previous settings intact.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "create_take",
+    "title": "Create Take",
+    "description": "Create a named child take under the current take without switching it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "set_material_surface",
+    "title": "Set Material Surface",
+    "description": "Edit color and luminance of a classic standard material. Does not modify node materials.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "color": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "luminance": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "enable_luminance": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "list_graph_nodes",
+    "title": "List Graph Nodes",
+    "description": "Read root-level nodes for a selected material node space.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "space": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "remove_entity",
+    "title": "Remove Entity",
+    "description": "Remove a named scene object, tag, material, or layer with undo. Explicit confirmation argument required.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "confirm": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "id",
+        "confirm"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "save_document",
+    "title": "Save Document",
+    "description": "Save a copy of the active document to a new .c4d file. Never overwrites an existing path.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "open_document",
+    "title": "Open Document",
+    "description": "Open a user-approved, trusted local .c4d scene as a separate document; does not replace a saved project.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "trusted": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "path",
+        "trusted"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "merge_scene_file",
+    "title": "Merge Scene File",
+    "description": "Merge a user-approved trusted .c4d file into the active scene with undo.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "trusted": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "path",
+        "trusted"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "close_document",
+    "title": "Close Document",
+    "description": "Close an unmodified document. Refuses to discard unsaved changes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "reset_scene",
+    "title": "Reset Scene",
+    "description": "Start a new blank scene while preserving any modified existing scene.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "search_assets",
+    "title": "Search Assets",
+    "description": "Search Asset Browser file assets by name or exact identifier, bounded to local repository metadata.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "insert_asset",
+    "title": "Insert Asset",
+    "description": "Insert an explicitly trusted object or material asset using its Cinema 4D asset ID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "asset_id": {
+          "type": "string"
+        },
+        "trusted": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "asset_id",
+        "trusted"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "list_graph_node_assets",
+    "title": "List Graph Node Assets",
+    "description": "List registered node template asset IDs and names matching the requested query.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "write": false
+  },
+  {
+    "name": "start_render",
+    "title": "Start Render",
+    "description": "Queue an isolated single-frame PNG render in a new subfolder, using a scene snapshot. Refuses to alter other render queue jobs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "frame": {
+          "type": "integer"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 8192
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 8192
+        }
+      },
+      "required": [
+        "directory"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "start_queued_render",
+    "title": "Start Queued Render",
+    "description": "Queue an isolated PNG sequence into a new subfolder. Refuses when any other render queue entry is present.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "frame": {
+          "type": "integer"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 8192
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 8192
+        },
+        "start": {
+          "type": "integer"
+        },
+        "end": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "directory",
+        "start",
+        "end"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "render_to_file_blocking",
+    "title": "Render To File Blocking",
+    "description": "Queue a single-frame snapshot and wait on the MCP client for the owned job; Cinema 4D is not intentionally blocked.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "frame": {
+          "type": "integer"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 8192
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 8192
+        }
+      },
+      "required": [
+        "directory"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "render_preview_image",
+    "title": "Render Preview Image",
+    "description": "Queue a small single-frame standard-renderer preview in a new subfolder.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "frame": {
+          "type": "integer"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 8192
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 8192
+        }
+      },
+      "required": [
+        "directory"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "capture_viewport",
+    "title": "Capture Viewport",
+    "description": "Render a small hardware-preview approximation using the active scene camera. This is not a literal UI capture.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "frame": {
+          "type": "integer"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 8192
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 8192
+        }
+      },
+      "required": [
+        "directory"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "stop_render",
+    "title": "Stop Render",
+    "description": "Stop only a render queue job created by this bridge; refuses when other queue jobs exist.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "remove_queued_render",
+    "title": "Remove Queued Render",
+    "description": "Remove only a bridge-created finished or stopped queue entry. Keeps snapshot and output files.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "call_command",
+    "title": "Call Command",
+    "description": "Execute viewport framing or a C4D command ID in Full Python Console mode. Use only commands explicitly authorized by the user.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "frame_all",
+                "frame_selected"
+              ]
+            },
+            {
+              "type": "integer"
+            }
+          ]
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "set_take_override",
+    "title": "Set Take Override",
+    "description": "Set a numeric/vector transform override on a uniquely named non-main take.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "take_name": {
+          "type": "string"
+        },
+        "channel": {
+          "type": "string",
+          "enum": [
+            "position",
+            "rotation",
+            "scale"
+          ]
+        },
+        "value": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      },
+      "required": [
+        "id",
+        "take_name",
+        "channel",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "send_modeling_command",
+    "title": "Send Modeling Command",
+    "description": "Create an editable snapshot of an existing object without replacing the original.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string",
+          "enum": [
+            "make_editable"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "command",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "apply_node_material_graph",
+    "title": "Apply Node Material Graph",
+    "description": "Create a new Standard or Redshift node material with default graph, optional approved built-in nodes and explicit wires. Never modifies an existing material.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "engine": {
+          "type": "string",
+          "enum": [
+            "standard",
+            "redshift"
+          ]
+        },
+        "nodes": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "asset_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "asset_id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "connections": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "out": {
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              },
+              "in": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "out",
+              "to",
+              "in"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "name",
+        "engine"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "apply_xpresso_graph",
+    "title": "Apply Xpresso Graph",
+    "description": "Add a new XPresso tag with a connected scalar constant and result operator; no Python nodes or edits to existing tags.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "set_graph_port",
+    "title": "Set Graph Port",
+    "description": "Set a scalar, boolean or RGB value on a top-level material graph input port using explicit node and port IDs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "space": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "port": {
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "space",
+        "node",
+        "port",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "remove_graph_node",
+    "title": "Remove Graph Node",
+    "description": "Remove an explicitly identified top-level material graph node with transaction undo.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "space": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "confirm": {
+          "type": "boolean",
+          "const": true
+        }
+      },
+      "required": [
+        "id",
+        "space",
+        "node",
+        "confirm"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "exec_python",
+    "title": "Exec Python",
+    "description": "Run Python in Cinema 4D on the main thread, with persistent console namespace containing c4d, maxon, doc, and op. Full Console mode must be manually enabled. Returns a job ID. Code has the same privileges as Cinema 4D; use only the user-authorized operations.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100000
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "additionalProperties": false
+    },
+    "write": true
+  },
+  {
+    "name": "get_python_status",
+    "title": "Get Python Status",
+    "description": "Return status, captured stdout/stderr and the result variable of a submitted console job. Does not execute code.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "additionalProperties": false
+    },
+    "write": false
+  }
+]
