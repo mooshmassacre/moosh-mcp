@@ -3345,8 +3345,71 @@ def update_question(info):
     notes=[n if len(n)<=100 else n[:97]+"..." for n in info["notes"][:12]]
     return f"Install Moosh MCP {info['latest']} (now {info['current']}, commit {info['commit'][:10]})?\n\n"+"\n".join("- "+n for n in notes)+"\n\nIt is tested first and the current version is backed up. Cinema 4D must be restarted afterwards."
 
+# Status-only highlighting. Messages and paths always keep the normal theme color.
+POSITIVE_STATES={"finished","success","succeeded","complete","completed","ok","done","started"}
+NEGATIVE_STATES={"cancelled","canceled","error","error2","failed","failure","stopped","denied","refused","expired","timeout"}
+PENDING_STATES={"running","queued","pending","waiting","checking","updating","in_progress"}
+def activity_status_parts(line,kind):
+    if kind=="activity":
+        match=re.match(r"^\d{2}:\d{2}:\d{2}\s+([a-zA-Z0-9_-]+)",line)
+    else:
+        match=re.match(r"^\[[^]]+\]\s*(?:\d+%\s+)?[^:]+:\s+([a-zA-Z0-9_-]+)(?=[,\s]|$)",line)
+    if not match:return line,"","",None
+    word=match.group(1).casefold()
+    category="positive" if word in POSITIVE_STATES else "negative" if word in NEGATIVE_STATES else "pending" if word in PENDING_STATES else None
+    a,b=match.span(1)
+    return line[:a],line[a:b],line[b:],category
+
+def log_palette(dark):
+    # High contrast in either C4D UI theme; keep actual status words visible.
+    return ({"positive":(0.36,0.82,0.46),"negative":(1.0,0.43,0.43),"pending":(0.95,0.79,0.36)} if dark else
+            {"positive":(0.05,0.42,0.16),"negative":(0.66,0.08,0.10),"pending":(0.48,0.29,0.03)})
+
+class StatusLogArea(c4d.gui.GeUserArea):
+    """Read-only native scrollable log canvas; the Copy log button retains plain text."""
+    def __init__(self,kind,min_height):
+        super().__init__()
+        self.kind=kind;self.min_height=min_height;self.rows=[];self.char_width=8;self.row_height=16
+    def Init(self):
+        try:
+            self.DrawSetFont(c4d.FONT_MONOSPACED)
+            self.char_width=max(7,self.DrawGetTextWidth("M"))
+            self.row_height=max(14,self.DrawGetFontHeight()+2)
+        except (AttributeError,RuntimeError,TypeError):pass
+        return True
+    def GetMinSize(self):
+        # Include extra space for non-ASCII file names, and let the native
+        # scroll group handle overflow instead of increasing the panel width.
+        width=max((len(row) for row in self.rows),default=0)*self.char_width+12
+        return max(460,width),max(self.min_height,len(self.rows)*self.row_height+8)
+    def set_text(self,text):
+        rows=text.splitlines() or [""]
+        if rows==self.rows:return
+        old=self.GetMinSize();self.rows=rows
+        if self.GetMinSize()!=old:self.LayoutChanged()
+        self.Redraw()
+    def DrawMsg(self,x1,y1,x2,y2,msg):
+        self.OffScreenOn()
+        rgb=self.GetColorRGB(c4d.COLOR_BG_DARK1)
+        dark=(rgb["r"]*0.2126+rgb["g"]*0.7152+rgb["b"]*0.0722)<128
+        bg=c4d.Vector(rgb["r"]/255,rgb["g"]/255,rgb["b"]/255)
+        fg_rgb=self.GetColorRGB(c4d.COLOR_TEXT)
+        fg=c4d.Vector(fg_rgb["r"]/255,fg_rgb["g"]/255,fg_rgb["b"]/255)
+        palette={k:c4d.Vector(*v) for k,v in log_palette(dark).items()}
+        self.DrawSetPen(bg);self.DrawRectangle(x1,y1,x2,y2)
+        self.DrawSetFont(c4d.FONT_MONOSPACED)
+        first=max(0,(y1-4)//self.row_height)
+        last=min(len(self.rows),(y2-4)//self.row_height+1)
+        for index in range(first,last):
+            line=self.rows[index];prefix,word,suffix,kind=activity_status_parts(line,self.kind)
+            y=4+index*self.row_height;x=6
+            for part,color in ((prefix,fg),(word,palette.get(kind,fg)),(suffix,fg)):
+                if not part:continue
+                self.DrawSetTextCol(color,bg);self.DrawText(part,x,y)
+                x+=self.DrawGetTextWidth(part)
+
 class Panel(c4d.gui.GeDialog):
-    STATUS,TOGGLE,ACCESS,CLIENTS_BOX,JOBS_BOX,LOG_BOX,STOP_RENDER,PREVIEWS,UPDATE_TEXT,UPDATE_BUTTON,UPDATE_DAILY,PROFILE_SELECT,CLIENT_SELECT,CLIENT_ADD,CLIENT_COPY,CLIENT_REMOVE,PERSISTENT_ACCESS,COPY_LOG=range(1001,1019)
+    STATUS,TOGGLE,ACCESS,CLIENTS_BOX,JOBS_BOX,LOG_BOX,STOP_RENDER,PREVIEWS,UPDATE_TEXT,UPDATE_BUTTON,UPDATE_DAILY,PROFILE_SELECT,CLIENT_SELECT,CLIENT_ADD,CLIENT_COPY,CLIENT_REMOVE,PERSISTENT_ACCESS,COPY_LOG,JOBS_SCROLL,LOG_SCROLL=range(1001,1021)
     LEVELS=("Read only","Edit scene","Edit scene + full Python")
     def CreateLayout(self):
         self.SetTitle("Moosh MCP")
@@ -3378,9 +3441,18 @@ class Panel(c4d.gui.GeDialog):
         self.AddButton(self.CLIENT_REMOVE,left,90,name="Remove...")
         self.GroupEnd()
         style=c4d.DR_MULTILINE_READONLY|c4d.DR_MULTILINE_MONOSPACED
-        for box,title,height in ((self.CLIENTS_BOX,"Connected clients",36),(self.JOBS_BOX,"Jobs",80),(self.LOG_BOX,"Activity",120)):
+        self.AddStaticText(0,fit,name="Connected clients")
+        self.AddMultiLineEditText(self.CLIENTS_BOX,fit|c4d.BFV_FIT,460,36,style)
+        self.status_areas={}
+        for box,scroll,title,height,kind in ((self.JOBS_BOX,self.JOBS_SCROLL,"Jobs",80,"jobs"),(self.LOG_BOX,self.LOG_SCROLL,"Activity",120,"activity")):
             self.AddStaticText(0,fit,name=title)
-            self.AddMultiLineEditText(box,fit|(c4d.BFV_SCALEFIT if box==self.LOG_BOX else c4d.BFV_FIT),460,height,style)
+            flags=fit|(c4d.BFV_SCALEFIT if box==self.LOG_BOX else c4d.BFV_FIT)
+            self.ScrollGroupBegin(scroll,flags,c4d.SCROLLGROUP_VERT|c4d.SCROLLGROUP_HORIZ|c4d.SCROLLGROUP_AUTOVERT|c4d.SCROLLGROUP_AUTOHORIZ|c4d.SCROLLGROUP_BORDERIN,460,height)
+            self.GroupBegin(0,c4d.BFH_SCALEFIT|c4d.BFV_SCALEFIT,1,0);self.GroupBorderSpace(0,0,0,0)
+            self.AddUserArea(box,c4d.BFH_SCALEFIT|c4d.BFV_SCALEFIT,460,height)
+            area=StatusLogArea(kind,height);self.status_areas[box]=area
+            self.AttachUserArea(area,box)
+            self.GroupEnd();self.GroupEnd()
         self.AddButton(self.COPY_LOG,left,115,name="⧉ Copy log")
         self.GroupBegin(0,fit,3,1)
         self.AddStaticText(self.UPDATE_TEXT,fit,name="")
@@ -3403,7 +3475,9 @@ class Panel(c4d.gui.GeDialog):
         if self.shown.get(key)!=value:self.shown[key]=value;apply(value)
     def refresh(self):
         for box,text in zip((self.STATUS,self.CLIENTS_BOX,self.JOBS_BOX,self.LOG_BOX),panel_texts()):
-            self.show(box,text,lambda v,b=box:self.SetString(b,v))
+            if box in self.status_areas:
+                self.show(box,text,lambda v,b=box:self.status_areas[b].set_text(v))
+            else:self.show(box,text,lambda v,b=box:self.SetString(b,v))
         self.show(self.TOGGLE,"Stop" if HTTP else "Start",lambda v:self.SetString(self.TOGGLE,v))
         self.show(self.ACCESS,2 if PYTHON_ENABLED else int(WRITE),lambda v:self.SetInt32(self.ACCESS,v))
         self.show(self.PROFILE_SELECT,PROFILE_NAMES.index(PROFILE),lambda v:self.SetInt32(self.PROFILE_SELECT,v))

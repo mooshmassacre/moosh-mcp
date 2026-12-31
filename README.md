@@ -36,7 +36,7 @@ codex mcp add moosh-mcp -- "$(pwd)/.venv/bin/python" "$(pwd)/server.py"
 On Windows use `.venv\Scripts\python.exe`. Open a new client session after adding the server.
 
 ## Use
-Open **Extensions > Moosh MCP > Moosh MCP: Panel**. It starts and stops the bridge, sets the access level, and shows connected clients, jobs with progress, and recent activity with errors. The single menu commands remain available. Click **⧉ Copy log** beneath Activity to copy the complete retained activity log to the local clipboard. The button briefly confirms the copy.
+Open **Extensions > Moosh MCP > Moosh MCP: Panel**. It starts and stops the bridge, sets the access level, and shows connected clients, jobs with progress, and recent activity with errors. The single menu commands remain available. Click **⧉ Copy log** beneath Activity to copy the complete retained activity log to the local clipboard. The button briefly confirms the copy. Job and activity status words use green for successful outcomes, red for errors/cancellations, and amber for active/pending work, matching the light or dark C4D theme.
 
 | Access level | Allows |
 |---|---|

@@ -55,7 +55,7 @@ def load():
     for sub in ("plugins","gui","documents","bitmaps","storage","utils","modules"):
         m=Module("c4d."+sub);setattr(c4d,sub,m);sys.modules["c4d."+sub]=m
     c4d.plugins.MessageData=cls("MessageData");c4d.plugins.CommandData=cls("CommandData")
-    c4d.gui.GeDialog=cls("GeDialog")
+    c4d.gui.GeDialog=cls("GeDialog");c4d.gui.GeUserArea=cls("GeUserArea")
     c4d.gui.GetInputState=lambda *a:False
     for n in ("StatusSetText","StatusSetBar","StatusClear"):setattr(c4d.gui,n,lambda *a:None)
     c4d.documents.GetActiveDocument=lambda:c4d.document
