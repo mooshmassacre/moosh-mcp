@@ -38,7 +38,7 @@ Small tools that most of the ideas below need.
 
 ## Alongside: reliability and installation
 
-- [ ] Complete 0.9.x temporary-scene self-tests inside Cinema 4D 2027 on Apple Silicon.
+- [ ] Complete the temporary-scene self-tests inside Cinema 4D 2027 on Apple Silicon.
 - [ ] Validate Windows with NVIDIA GPU and Octane; compare Redshift and Standard render behavior, materials, and asset previews.
 - [ ] Test cancellation, timeouts, recovery, rollback and client reconnect under real workload and large scenes.
 - [ ] Ship the macOS installer after end-to-end testing, including standard and custom plugin paths. Add a signed/notarized distribution build when signing infrastructure is available.
