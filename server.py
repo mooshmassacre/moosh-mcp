@@ -41,21 +41,25 @@ CONFIG=STATE/"connection.json"
 VERSION="0.9.1"
 PORT=5577
 PREVIEWS=("render_preview_image","capture_viewport")
+# These ask about work of the running session; opening Cinema 4D could not answer them.
+SESSION_ONLY={"get_request_status","list_jobs","get_render_status","get_render_image","get_python_status","cancel_python_job","stop_render"}
 RENDER_FINAL=("finished","stopped","error","error2","removed")
 MAX_IMAGE=4*1024*1024
 CLIENT={"id":uuid.uuid4().hex,"name":"","version":"","pid":os.getpid()}
 # The bridge is local: a configured system proxy must never see the token.
 HTTP=build_opener(ProxyHandler({}))
-server=Server("moosh-mcp",version=VERSION,instructions="Independent local Cinema 4D bridge. Start the plugin in Cinema 4D. Scene editing is on when the bridge starts, unless the person sets it to read only; full Python needs their approval. Start with get_scene_summary; use apply_edits for several related edits; look at the result with capture_viewport or render_preview_image. After a timeout call get_request_status or list_jobs before repeating anything.")
+server=Server("moosh-mcp",version=VERSION,instructions="Independent local Cinema 4D bridge. A tool call opens Cinema 4D when it is closed. Scene editing is on when the bridge starts, unless the person sets it to read only; full Python needs their approval. Start with get_scene_summary; use apply_edits for several related edits; look at the result with capture_viewport or render_preview_image. After a timeout call get_request_status or list_jobs before repeating anything.")
 
 class Busy(RuntimeError):
     """Cinema 4D did not start the call; nothing was executed."""
+class Closed(RuntimeError):
+    """No bridge is listening; the call was not sent."""
 class Pending(RuntimeError):
     """The call reached the bridge, but its outcome is not known yet."""
 
 def post(name,args,rid=None,timeout=12):
     try:conf=json.loads(CONFIG.read_text(encoding="utf-8"))
-    except FileNotFoundError:raise RuntimeError("Start Moosh MCP in Cinema 4D first") from None
+    except FileNotFoundError:raise Closed("Start Moosh MCP in Cinema 4D first") from None
     if conf.get("host")!="127.0.0.1" or conf.get("port")!=PORT:raise RuntimeError("Unexpected endpoint")
     body={"name":name,"arguments":args,"client":CLIENT}
     if rid:body["request_id"]=rid
@@ -64,7 +68,7 @@ def post(name,args,rid=None,timeout=12):
         with HTTP.open(req,timeout=timeout) as res:status,raw=res.status,res.read()
     except HTTPError as exc:status,raw=exc.code,exc.read()
     except URLError as exc:
-        if isinstance(exc.reason,ConnectionRefusedError):raise RuntimeError("Cinema 4D is not listening. Open it and run Moosh MCP: Start.") from None
+        if isinstance(exc.reason,ConnectionRefusedError):raise Closed("Cinema 4D is not listening. Open it and run Moosh MCP: Start.") from None
         raise Pending(str(exc.reason)) from None
     except OSError as exc:raise Pending(str(exc) or type(exc).__name__) from None
     try:answer=json.loads(raw)
@@ -79,7 +83,12 @@ def post(name,args,rid=None,timeout=12):
 def invoke(name,args,rid=None,wait=600,report=None):
     """Run one call. A lost or slow answer is looked up by ID; the call is never sent twice."""
     rid=rid or uuid.uuid4().hex
-    try:return post(name,args,rid)
+    try:
+        try:return post(name,args,rid)
+        except Closed:
+            if name in SESSION_ONLY:raise
+            restart.open_closed(post,report)
+        return post(name,args,rid)
     except Pending as exc:reason=str(exc)
     deadline=time.monotonic()+wait;unknown=0
     while time.monotonic()<deadline:

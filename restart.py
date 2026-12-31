@@ -1,12 +1,17 @@
-"""Restarts Cinema 4D when it is frozen. This runs in the MCP adapter, because a frozen Cinema 4D also freezes the plugin.
-The person always decides, in a system dialog outside Cinema 4D."""
+"""Opens Cinema 4D when it is closed and restarts it when it is frozen. This runs in the MCP adapter, because the plugin
+lives and freezes with Cinema 4D. The person always decides about a restart, in a system dialog outside Cinema 4D."""
 import json, os, re, signal, subprocess, sys, threading, time
+from datetime import datetime, timedelta
+from pathlib import Path
 
 HANG_SECONDS=45     # silence needed before the question; one answer is enough to stop
 ASK_SECONDS=120     # an unanswered question changes nothing
 QUIT_SECONDS=10     # after the polite request, before the program is ended
 OPEN_SECONDS=120    # time for the bridge to come back
 ONE=threading.Lock()
+START_SECONDS=50    # a call waits this long for Cinema 4D to start; some clients give up after 60
+OPENING=threading.Lock()
+PROGRAM="Cinema 4D.exe" if os.name=="nt" else "Cinema 4D.app/Contents/MacOS/Cinema 4D"
 
 ASK_MAC='''on run argv
 activate
@@ -41,7 +46,53 @@ def processes():
     """Cinema 4D programs of this user."""
     if sys.platform=="darwin":return parse_ps(output(["/bin/ps","-xo","pid=,lstart=,comm="],LC_ALL="C"))
     if os.name=="nt":return parse_windows(powershell(LIST_WINDOWS))
-    raise RuntimeError("A forced restart is available on macOS and Windows only")
+    raise RuntimeError("Cinema 4D can be opened and restarted on macOS and Windows only")
+
+def now():return datetime.now()
+def age(process):
+    """Seconds since a program started: ps prints a date, Windows counts ticks of 100 ns since the year 1."""
+    text=process["started"]
+    started=datetime(1,1,1)+timedelta(microseconds=int(text)//10) if text.isdigit() else datetime.strptime(" ".join(text.split()),"%a %b %d %H:%M:%S %Y")
+    return (now()-started).total_seconds()
+
+def app_folders():
+    if os.name=="nt":return [Path(os.environ.get("ProgramFiles",r"C:\Program Files"))]
+    return [Path("/Applications"),Path.home()/"Applications"]
+def preferences_root():
+    if os.name=="nt":return Path(os.environ.get("APPDATA",Path.home()/"AppData/Roaming"))/"Maxon"
+    return Path.home()/"Library/Preferences/Maxon"
+def find_app():
+    """The installed Cinema 4D that has the plugin, otherwise the newest supported one."""
+    found={}
+    for folder in app_folders():
+        for app in folder.glob("Maxon Cinema 4D *"):
+            year=re.search(r"Cinema 4D (\d{4})",app.name)
+            if year and int(year[1])>=2027 and (app/PROGRAM).is_file():found.setdefault(app.name,(int(year[1]),str(app/PROGRAM)))
+    prefs=preferences_root()
+    ours={d.name.rsplit("_",1)[0] for d in prefs.iterdir() if (d/"plugins/Moosh MCP").is_dir()} if prefs.is_dir() else set()
+    best=sorted(v for k,v in found.items() if k in ours) or sorted(found.values())
+    return best[-1][1] if best else None
+
+def open_closed(call,report=None):
+    """Bring a closed Cinema 4D up and wait for its bridge. Calls that arrive together share one start."""
+    with OPENING:
+        def ready():
+            try:call("ping",{},None,5);return True
+            except Exception:return False
+        if ready():return
+        running=processes()
+        if running and min(age(p) for p in running)>START_SECONDS:
+            raise RuntimeError("Cinema 4D is open, but the bridge is off. The person must press Start in the Moosh MCP panel.")
+        if not running:
+            exe=find_app()
+            if exe is None:raise RuntimeError("Cinema 4D is closed and could not be found. Open it, then try again.")
+            reopen(exe)
+        start=time.monotonic()
+        while time.monotonic()-start<START_SECONDS:
+            time.sleep(1)
+            if ready():return
+            if report:report(None,"Cinema 4D is starting")
+        raise RuntimeError("Cinema 4D is still starting, so this call did not run. Try again in a moment. If it keeps failing, the person must press Start in the Moosh MCP panel or answer a question that Cinema 4D shows.")
 
 def choose(found,pid):
     if pid is not None:found=[p for p in found if p["pid"]==pid]

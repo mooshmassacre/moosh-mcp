@@ -198,7 +198,15 @@ class Transport(Base):
         self.assertEqual(self.p.ACTIVITY[-1]["state"],"error")
     def test_stopped_bridge_message(self):
         self.p.stop()
-        with self.assertRaisesRegex(RuntimeError,"Start Moosh MCP"):server.invoke("ping",{})
+        with self.assertRaisesRegex(server.Closed,"Start Moosh MCP"):server.post("ping",{})
+    def test_closed_program_is_opened_for_a_call_that_runs_once(self):
+        for crashed in (False,True):   # a crash leaves the file with the old token behind
+            old=self.p.STATE_FILE.read_text();self.p.stop();self.calls.clear();opened=[]
+            if crashed:self.p.STATE_FILE.write_text(old)
+            def reopen(exe):opened.append(exe);threading.Timer(1.2,self.p.start).start()
+            with mock.patch.multiple(server.restart,processes=lambda:[],find_app=lambda:"app",reopen=reopen):
+                self.assertEqual(server.invoke("create_entity",{"kind":"cube","name":"A"}),{"name":"create_entity"})
+            self.assertEqual((opened,[n for n,_ in self.calls if n!="ping"]),(["app"],["create_entity"]),crashed)
     def test_preview_returns_an_image(self):
         from mcp.shared.memory import create_connected_server_and_client_session as connect
         previews=self.p.STATE_DIR/"previews";previews.mkdir();png=previews/"view.png";png.write_bytes(b"\x89PNG fake")

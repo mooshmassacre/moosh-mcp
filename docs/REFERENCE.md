@@ -40,6 +40,9 @@ Inside scripts call `progress(0.5, "message")` in long loops. It reports progres
 
 Renders use a snapshot of the scene and never touch queue entries they did not create. If the scene uses relative texture paths, the snapshot is stored beside the scene as `.moosh-mcp-*.c4d` and deleted when the render ends.
 
+## If Cinema 4D is closed
+A tool call opens it and waits up to 50 seconds for the bridge, then runs once. It picks the installed Cinema 4D that has the plugin. If Cinema 4D needs longer, the call reports that it did not run. Questions about a render, script or request of the last session do not open it, and neither does an idle client. If Cinema 4D is open but the bridge is off, the person must press Start. It works on macOS and Windows; Windows has not been tried live.
+
 ## If Cinema 4D stops responding
 `force_restart_cinema4d` runs in the MCP adapter, so it works while Cinema 4D and the plugin are frozen. It waits about 45 seconds and refuses if Cinema 4D answers in that time. Then a system dialog outside Cinema 4D asks you to keep waiting or force the restart. **Unsaved changes are lost**; without an answer, nothing is closed. Afterwards it opens Cinema 4D again and waits for the bridge. If the bridge was stopped, the tool cannot tell whether Cinema 4D is frozen and closes nothing. It works on macOS and Windows; Windows has not been tried live.
 
