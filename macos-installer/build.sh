@@ -13,9 +13,11 @@ VERSION="$("$RUNTIME/bin/python3" -I -B -c 'import json; print(json.load(open("r
 COMMIT="$("$RUNTIME/bin/python3" -I -B -c 'import json; print(json.load(open("runtime-info.json"))["moosh_commit"])')"
 [[ "${MOOSH_VERSION:-$VERSION}" == "$VERSION" && "${MOOSH_COMMIT:-$COMMIT}" == "$COMMIT" ]] || { echo "Requested version/commit does not match runtime-info.json"; exit 1; }
 "$RUNTIME/bin/python3" -I -B - <<'PYVERIFY'
-import hashlib,importlib.metadata as m,json,pathlib,re
+import hashlib,importlib.metadata as m,json,pathlib,platform,re
 info=json.loads(pathlib.Path("runtime-info.json").read_text())
 version=info["moosh_version"]
+assert platform.machine()==info["architecture"]=="arm64"
+assert platform.python_version()==info["python"]
 assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version)
 assert re.fullmatch(r"[0-9a-f]{40}",info["moosh_commit"])
 for file in ("server.py","plugin/Moosh MCP/moosh_bridge.pyp"):

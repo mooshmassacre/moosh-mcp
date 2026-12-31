@@ -106,7 +106,7 @@ def exact_checkout(prefs,plugins):
         root=Path(source["root"]).resolve()
         # Retain a venv symlink path instead of resolving to the system interpreter.
         python=Path(source["python"]).absolute()
-        if not (root/".git").exists() or not python.is_file() or not root.is_relative_to(Path.home()):return None
+        if not (root/".git").exists() or not python.is_file() or not root.is_relative_to(Path.home().resolve()):return None
         files=(*CORE_FILES,*[str(p.relative_to(PAYLOAD)) for p in (PAYLOAD/"plugin/Moosh MCP/res").iterdir() if p.is_file()])
         if any(file_hash(root/f)!=file_hash(PAYLOAD/f) for f in files):return None
         # Existing Git clone must have a real worktree and a named origin. Only read names,
@@ -174,7 +174,7 @@ def plan(prefs,plugins=None,*,app_roots=DEFAULT_APPS,prefs_root=PREFERENCES,run_
     return {"version":VERSION,"published_commit":RELEASE_COMMIT,"tool_count":TOOL_COUNT,"prefs":str(p),"plugins":str(target),
             "destination":str(target/"Moosh MCP"),"existing":existing,"cinema_running":d["cinema_running"],
             "client_migration_may_be_needed":bool(existing and not checkout),
-            "starts_in_edit_mode":True,"full_python_default":False,"persistent_python_default":False,
+            "starts_in_edit_mode":True,"full_python_default":False,"persistent_python_default":False,"opens_closed_on_tool_call":True,
             "checkout":bool(checkout),"git_updates":bool(checkout),
             "manual":manual,"external_plugins":target!=p/"plugins","running_check_unknown":d["running_check_unknown"],
             "method":"matching Git checkout" if checkout else "offline bundled runtime"}

@@ -30,7 +30,9 @@ if "$PY" -I -B "$BACKEND" plan --fixture-root "$FIX" --prefs "$P" --plugins "$Q"
 fi
 "$PY" -I -B "$BACKEND" install --fixture-root "$FIX" --prefs "$P2" --plugins "$Q" --manual > "$FIX/custom.json"
 "$PY" -I -B - "$FIX" <<'PY'
-import pathlib,sys,json,subprocess
+import pathlib,sys,json,subprocess,asyncio
+from mcp import ClientSession,StdioServerParameters
+from mcp.client.stdio import stdio_client
 r=pathlib.Path(sys.argv[1]).resolve()
 d=json.loads((r/'discover.json').read_text());assert len(d['targets'])==3
 assert sum(x['supported'] for x in d['targets'])==2
@@ -41,13 +43,26 @@ for name,old in [('install.json','0.7.0'),('custom.json','0.6.0')]:
  assert pathlib.Path(source['python']).is_file() and root.is_relative_to(r)
  assert (dest/'LICENSE').is_file() and (root/'python/lib/python3.13/LICENSE.txt').is_file()
  assert (root/'python/LICENSES/python-build-standalone/LICENSE').is_file()
- info=json.loads((root/'runtime-info.json').read_text());assert ('VERSION='+json.dumps(info['moosh_version'])) in (dest/'moosh_bridge.pyp').read_text();assert (root/'restart.py').is_file();assert j['starts_in_edit_mode'] and not j['full_python_default']
+ info=json.loads((root/'runtime-info.json').read_text());assert ('VERSION='+json.dumps(info['moosh_version'])) in (dest/'moosh_bridge.pyp').read_text();assert (root/'restart.py').is_file();assert j['starts_in_edit_mode'] and not j['full_python_default'] and not j['persistent_python_default'];assert j['opens_closed_on_tool_call']
  assert f'VERSION="{old}"' in j['backup_messages'] or any(f'VERSION="{old}"' in p.read_text() for p in r.rglob('moosh_bridge.pyp') if 'Moosh MCP backups' in p.parts)
  p=subprocess.run([source['python'],'-I','-B','-c',"from mcp.server import Server; import importlib.metadata as m; print(m.version('mcp'))"],capture_output=True,text=True,check=True)
  assert p.stdout.strip()==info['mcp_version']
  if name=='custom.json':
   assert pathlib.Path(source['plugins']) == dest.parent
   assert not (pathlib.Path(source['prefs'])/'plugins'/'Moosh MCP').exists()
+ if name=="install.json":
+  home=r/"isolated-home";home.mkdir()
+  async def handshake():
+   params=StdioServerParameters(command=source["python"],args=[str(root/"server.py")],env={"HOME":str(home),"PYTHONDONTWRITEBYTECODE":"1","PYTHONNOUSERSITE":"1"})
+   async with stdio_client(params) as (reader,writer):
+    async with ClientSession(reader,writer) as session:
+     initialized=await session.initialize(); tools=await session.list_tools()
+     assert initialized.serverInfo.version==info["moosh_version"]
+     assert len(tools.tools)==info["tool_count"]
+     assert "force_restart_cinema4d" in {tool.name for tool in tools.tools}
+     # No tool calls here: 0.10 ordinary calls can open C4D.
+     print(f"Installed fixture MCP handshake {initialized.serverInfo.version}: {len(tools.tools)} tools; no calls made")
+  asyncio.run(handshake())
  print(name,"OK")
  print("Standalone dependency/runtime and upgrade backup OK")
 PY

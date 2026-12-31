@@ -62,7 +62,7 @@ final class Installer: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 455),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 480),
                           styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Moosh MCP Installer"
         window.isReleasedWhenClosed = false
@@ -287,7 +287,7 @@ final class Installer: NSObject, NSApplicationDelegate {
             let updates = result["git_updates"] as? Bool ?? false
             let installText = existing.map { "Existing Moosh MCP \($0) will be backed up." } ?? "Moosh MCP is not installed in this folder."
             self.note.stringValue = installText + (updates ? " Existing Git checkout retained." : " Offline runtime included. Future versions use a new installer.") +
-                "\nOn the next Cinema 4D launch, MCP starts in edit mode; full and persistent Python remain off."
+                "\nMCP starts in edit mode; full and persistent Python stay off. A connected client’s ordinary tool call may open Cinema 4D."
             let isRunning = result["cinema_running"] as? Bool ?? true
             let unknown = result["running_check_unknown"] as? Bool ?? false
             self.status.stringValue = unknown ? "Cannot verify that Cinema 4D is closed. Refresh to retry." : isRunning ? "Cinema 4D is running. Save and quit it yourself, then Refresh." : "Ready to install. No administrator access or download required."
@@ -308,7 +308,7 @@ final class Installer: NSObject, NSApplicationDelegate {
         guard !busy, let plan = currentPlan, (plan["cinema_running"] as? Bool) == false, let prefs = prefs else { return }
         let target = plan["destination"] as? String ?? ""
         let method = plan["method"] as? String ?? ""
-        if !confirm(title: "Install Moosh MCP \(releaseVersion)?", text: "Destination:\n\(target)\n\nMethod: \(method). Existing Moosh MCP files will be backed up. No clients will be changed and Cinema 4D will not restart.\n\nOn its next launch, Moosh MCP starts automatically with scene editing on. Full and persistent Python remain disabled until local approval.", action: "Install") { return }
+        if !confirm(title: "Install Moosh MCP \(releaseVersion)?", text: "Destination:\n\(target)\n\nMethod: \(method). Existing Moosh MCP files will be backed up. No clients will be changed and Cinema 4D will not restart.\n\nOn its next launch, Moosh MCP starts automatically with scene editing on. A connected client’s ordinary tool call can open Cinema 4D when closed. Full and persistent Python remain disabled until local approval; forced restart requires an on-screen decision.", action: "Install") { return }
         lock(true)
         status.stringValue = "Installing…"
         run("install", prefs: prefs, plugins: plugins, manual: custom) { result in
