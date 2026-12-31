@@ -1,8 +1,33 @@
 """stdio MCP adapter: forwards tool calls to the bridge plugin inside Cinema 4D."""
-import asyncio, base64, json, os, time, uuid
+import asyncio, base64, hashlib, json, os, sys, time, uuid
 from pathlib import Path
 from urllib.request import ProxyHandler, Request, build_opener
 from urllib.error import HTTPError, URLError
+
+def activate_runtime():
+    """After an approved update, use the tested, isolated runtime on the next connection."""
+    root=Path(__file__).resolve().parent
+    key=hashlib.sha256(os.fsencode(str(root))).hexdigest()[:24]
+    directory=Path.home()/".moosh-c4d-mcp"/"runtimes"/key
+    pointer=directory/"active.json"
+    if not pointer.exists():return
+    try:
+        name=json.loads(pointer.read_text(encoding="utf-8"))["environment"]
+        if not isinstance(name,str) or not name.startswith("env-") or Path(name).name!=name:raise ValueError("Invalid runtime name")
+        python=directory/name/("Scripts/python.exe" if os.name=="nt" else "bin/python")
+        if not python.is_file():raise ValueError("Runtime interpreter missing")
+    except (OSError,ValueError,KeyError,TypeError) as exc:
+        raise RuntimeError("Moosh MCP update runtime missing or invalid; repair or roll back the update") from exc
+    if os.path.normcase(os.path.abspath(sys.executable))!=os.path.normcase(os.path.abspath(python)):
+        command=[str(python),str(root/"server.py"),*sys.argv[1:]]
+        if os.name=="nt":
+            # Keep the original MCP stdio process alive while the child uses its inherited pipes.
+            import subprocess
+            raise SystemExit(subprocess.call(command))
+        os.execv(str(python),command)
+
+if __name__=="__main__":activate_runtime()
+
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp import types
@@ -12,7 +37,7 @@ CAT=json.loads((ROOT/"plugin/Moosh MCP/tools.json").read_text(encoding="utf-8"))
 WRITES={t["name"] for t in CAT if t["write"]}
 STATE=Path.home()/".moosh-c4d-mcp"
 CONFIG=STATE/"connection.json"
-VERSION="0.7.0"
+VERSION="0.8.0"
 PORT=5577
 PREVIEWS=("render_preview_image","capture_viewport")
 RENDER_FINAL=("finished","stopped","error","error2","removed")
@@ -119,10 +144,24 @@ def load_image(args):
     info.pop("image_path")
     return info,types.ImageContent(type="image",data=base64.b64encode(data).decode(),mimeType="image/png")
 
+def visible_catalog():
+    # The plugin publishes the allowed names without the client needing to interpret groups.
+    # While the bridge runs, the authenticated RPC boundary is still authoritative.
+    for path in (CONFIG,STATE/"profile.json"):
+        try:
+            data=json.loads(path.read_text(encoding="utf-8"))
+            if data.get("profile")=="all":return CAT
+            names=data.get("tools")
+            if isinstance(names,list) and all(isinstance(n,str) for n in names):
+                known=set(names)
+                return [t for t in CAT if t["name"] in known]
+        except (OSError,ValueError,AttributeError):pass
+    return CAT
+
 @server.list_tools()
 async def list_tools():
     remember_client()
-    return [types.Tool(name=t["name"],title=t["title"],description=t["description"],inputSchema=t["inputSchema"],annotations=types.ToolAnnotations(readOnlyHint=not t["write"],destructiveHint=t["write"],idempotentHint=not t["write"],openWorldHint=False)) for t in CAT]
+    return [types.Tool(name=t["name"],title=t["title"],description=t["description"],inputSchema=t["inputSchema"],annotations=types.ToolAnnotations(readOnlyHint=not t["write"],destructiveHint=t["write"],idempotentHint=not t["write"],openWorldHint=False)) for t in visible_catalog()]
 
 @server.call_tool()
 async def call_tool(name,arguments):

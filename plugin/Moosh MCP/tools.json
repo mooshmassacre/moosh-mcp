@@ -9,7 +9,8 @@
       "required": [],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "system"
   },
   {
     "name": "list_documents",
@@ -21,7 +22,8 @@
       "required": [],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "document"
   },
   {
     "name": "get_document_settings",
@@ -33,12 +35,13 @@
       "required": [],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "document"
   },
   {
     "name": "list_entities",
     "title": "List Entities",
-    "description": "List object hierarchy, tags, materials and layers of the active document. For large scenes start with get_scene_summary, then filter by name query, type_id or root and page with offset. Handles are valid only in this bridge session.",
+    "description": "List scene hierarchy, tags, materials, layers, render settings, takes, shaders or video posts. For large scenes use get_scene_summary then filter/page. Handles are valid for this bridge session.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -58,7 +61,11 @@
             "objects",
             "tags",
             "materials",
-            "layers"
+            "layers",
+            "render_data",
+            "takes",
+            "shaders",
+            "video_posts"
           ]
         },
         "query": {
@@ -78,7 +85,8 @@
       "required": [],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "entities"
   },
   {
     "name": "get_scene_summary",
@@ -90,7 +98,8 @@
       "required": [],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "entities"
   },
   {
     "name": "list_textures",
@@ -115,7 +124,8 @@
       "required": [],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "assets"
   },
   {
     "name": "get_entity_description",
@@ -148,7 +158,8 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "entities"
   },
   {
     "name": "get_parameters",
@@ -186,17 +197,33 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "entities"
   },
   {
     "name": "get_transform",
     "title": "Get Transform",
-    "description": "Read relative position, rotation in radians, and scale.",
+    "description": "Read local (default) or world-space coordinates. Supply up to 100 frames to sample keyframed transforms on an isolated copy, without expressions, simulation or generator caches; the live playhead is untouched.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "id": {
           "type": "string"
+        },
+        "space": {
+          "type": "string",
+          "enum": [
+            "local",
+            "global"
+          ]
+        },
+        "frames": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 1,
+          "maxItems": 100
         }
       },
       "required": [
@@ -204,19 +231,25 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "transforms"
   },
   {
     "name": "get_selection",
     "title": "Get Selection",
-    "description": "List currently selected scene objects.",
+    "description": "List selected objects (default); detailed=true also reports selected tags and materials.",
     "inputSchema": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "detailed": {
+          "type": "boolean"
+        }
+      },
       "required": [],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "selection"
   },
   {
     "name": "list_layers",
@@ -228,7 +261,8 @@
       "required": [],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "layers"
   },
   {
     "name": "get_entity_layer",
@@ -246,12 +280,13 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "layers"
   },
   {
     "name": "get_mesh",
     "title": "Get Mesh",
-    "description": "Read polygon object point/polygon counts and bounded geometry data.",
+    "description": "Read bounded editable polygon or spline geometry; optional offset/limit pages vertices, faces and spline segments. Edges=true includes unique topology edges as vertex pairs and selection-compatible indices.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -265,6 +300,13 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 100000
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "edges": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -272,7 +314,8 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "modeling"
   },
   {
     "name": "list_user_data",
@@ -290,7 +333,8 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "user_data"
   },
   {
     "name": "list_animation_tracks",
@@ -308,7 +352,8 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "animation"
   },
   {
     "name": "get_keyframes",
@@ -331,7 +376,8 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "animation"
   },
   {
     "name": "get_shader_tree",
@@ -349,7 +395,8 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "entities"
   },
   {
     "name": "inspect_material",
@@ -379,17 +426,21 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "node_graphs"
   },
   {
     "name": "get_graph_spaces",
     "title": "Get Graph Spaces",
-    "description": "Read node-space identifiers present on a material.",
+    "description": "List node spaces on a material, or XPresso on an object/tag. details=true shows the associated tag handles.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "id": {
           "type": "string"
+        },
+        "details": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -397,7 +448,8 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "node_graphs"
   },
   {
     "name": "list_plugins",
@@ -418,12 +470,13 @@
       "required": [],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "system"
   },
   {
     "name": "create_entity",
     "title": "Create Entity",
-    "description": "Create an object or classic material. Covers primitives, splines (kind spline takes points), text, generators, deformers, MoGraph cloners and effectors, volumes, lights, cameras and Redshift objects. type_id creates any other installed object type. values sets parameters by symbol or ID in the same step. Python-bearing objects are refused.",
+    "description": "Create an installed object, material, tag, shader or video post; for tags/shaders/video posts use kind plus type_id and parent handle (video posts default to active RenderData). type_symbol is a Cinema SDK constant instead of type_id. values sets parameters in the same operation. Splines accept multiple segments and Bezier tangents. Python-bearing entities require a separate manual local session approval; other code-bearing types remain refused.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -505,11 +558,17 @@
             "redshift_environment",
             "redshift_proxy",
             "redshift_volume",
-            "material"
+            "material",
+            "tag",
+            "shader",
+            "video_post"
           ]
         },
         "type_id": {
           "type": "integer"
+        },
+        "type_symbol": {
+          "type": "string"
         },
         "name": {
           "type": "string"
@@ -570,6 +629,58 @@
         "closed": {
           "type": "boolean"
         },
+        "segments": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 100000
+              },
+              "closed": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "tangents": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "object",
+            "properties": {
+              "left": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "right": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              }
+            },
+            "required": [
+              "left",
+              "right"
+            ],
+            "additionalProperties": false
+          }
+        },
         "request_id": {
           "type": "string",
           "minLength": 8,
@@ -582,7 +693,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "entities"
   },
   {
     "name": "assign_material",
@@ -635,12 +747,13 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "node_graphs"
   },
   {
     "name": "apply_edits",
     "title": "Apply Edits",
-    "description": "Apply up to 50 edits as one undo step. If any edit fails, all are rolled back. An argument \"$0.id\" is replaced by field id of the result of call 0. Only scene edits are accepted: no Python, renders, files, document switching or nested batches.",
+    "description": "Apply up to 50 edits as one undo step. If any edit fails, all are rolled back. An argument \"$0.id\" is replaced by field id of the result of call 0. Only undoable scene edits are accepted: no Python, renders, files, document switching/settings, editor activation or nested batches. RenderData creation in a batch requires activate=false.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -677,12 +790,13 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "system"
   },
   {
     "name": "set_transform",
     "title": "Set Transform",
-    "description": "Set local transform of an object (rotation in radians); one undo step.",
+    "description": "Set local transform (default) or global position/rotation/scale. Rotation is HPB radians. Global rotation/scale is decomposed; use position only to preserve existing sheared matrix.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -713,6 +827,13 @@
           "minItems": 3,
           "maxItems": 3
         },
+        "space": {
+          "type": "string",
+          "enum": [
+            "local",
+            "global"
+          ]
+        },
         "request_id": {
           "type": "string",
           "minLength": 8,
@@ -725,12 +846,13 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "transforms"
   },
   {
     "name": "set_parameters",
     "title": "Set Parameters",
-    "description": "Rename an entity and/or set parameters. Keys are symbols (PRIM_CUBE_LEN), numeric IDs or \"ID,ID\". Values: number, boolean, text, [x,y,z] for vectors and colors, option number or symbol for menus, entity handle for links, list of handles for object lists such as ID_MG_MOTIONGENERATOR_EFFECTORLIST, {\"frame\":n} for times. Angles are radians, percentages fractions. Returns the values read back. Python-bearing entities are refused.",
+    "description": "Rename an entity and/or set parameters. Keys are symbols (PRIM_CUBE_LEN), numeric IDs or \"ID,ID\". Values: number, boolean, text, [x,y,z] for vectors and colors, option number or symbol for menus, entity handle for links, list of handles for object lists such as ID_MG_MOTIONGENERATOR_EFFECTORLIST, {\"frame\":n} for times. Font parameters accept the installed font display or PostScript name. Angles are radians, percentages fractions. Returns the values read back. Python-bearing entities require a separate manual local session approval; other code-bearing types remain refused.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -755,12 +877,13 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "entities"
   },
   {
     "name": "set_selection",
     "title": "Set Selection",
-    "description": "Replace object selection with listed handles.",
+    "description": "Replace (default), add to, or subtract from selection. ids may reference objects, tags or materials; replace affects the represented entity types only unless all_types=true (clears all three selection types before adding). Empty ids clears objects by default.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -769,6 +892,17 @@
           "items": {
             "type": "string"
           }
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "replace",
+            "add",
+            "subtract"
+          ]
+        },
+        "all_types": {
+          "type": "boolean"
         },
         "request_id": {
           "type": "string",
@@ -782,12 +916,13 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "selection"
   },
   {
     "name": "clone_entity",
     "title": "Clone Entity",
-    "description": "Duplicate an object into the same hierarchy with a new name.",
+    "description": "Duplicate an object into the same hierarchy or a specified parent; preserves world transform when reparented. Duplicates a material or tag into its existing list/owner.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -797,32 +932,7 @@
         "name": {
           "type": "string"
         },
-        "request_id": {
-          "type": "string",
-          "minLength": 8,
-          "maxLength": 128,
-          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
-        }
-      },
-      "required": [
-        "id",
-        "name"
-      ],
-      "additionalProperties": false
-    },
-    "write": true
-  },
-  {
-    "name": "move_in_hierarchy",
-    "title": "Move In Hierarchy",
-    "description": "Parent an existing object under another object or scene root, preserving world transform.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "parent": {
+        "new_parent": {
           "anyOf": [
             {
               "type": "string"
@@ -841,11 +951,54 @@
       },
       "required": [
         "id",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "write": true,
+    "group": "hierarchy"
+  },
+  {
+    "name": "move_in_hierarchy",
+    "title": "Move In Hierarchy",
+    "description": "Reparent an object under another object or scene root preserving world transform. Optional before/after sibling handle specifies placement; parent must match that sibling\u2019s parent.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "before": {
+          "type": "string"
+        },
+        "after": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128,
+          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+        }
+      },
+      "required": [
+        "id",
         "parent"
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "hierarchy"
   },
   {
     "name": "create_layer",
@@ -872,7 +1025,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "layers"
   },
   {
     "name": "set_entity_layer",
@@ -907,7 +1061,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "layers"
   },
   {
     "name": "set_layer_flags",
@@ -950,12 +1105,13 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "layers"
   },
   {
     "name": "set_document_settings",
     "title": "Set Document Settings",
-    "description": "Change current frame, frame range, fps, render dimensions and/or render engine.",
+    "description": "Change current frame, frame range, fps, render dimensions/engine (name or installed numeric ID), active take or viewport scene camera. Camera null returns to editor camera. Timeline and activation settings require manual restoration, not Undo.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -984,12 +1140,32 @@
           "maximum": 16384
         },
         "render_engine": {
-          "type": "string",
-          "enum": [
-            "standard",
-            "physical",
-            "redshift"
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "standard",
+                "physical",
+                "redshift"
+              ]
+            },
+            {
+              "type": "integer"
+            }
           ]
+        },
+        "active_camera": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "active_take": {
+          "type": "string"
         },
         "request_id": {
           "type": "string",
@@ -1001,7 +1177,8 @@
       "required": [],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "document"
   },
   {
     "name": "set_active_document",
@@ -1025,7 +1202,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "document"
   },
   {
     "name": "new_document",
@@ -1049,7 +1227,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "document"
   },
   {
     "name": "undo",
@@ -1068,23 +1247,37 @@
       "required": [],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "system"
   },
   {
     "name": "get_render_status",
     "title": "Get Render Status",
-    "description": "Inspect render activity and bridge-owned jobs: state, frames done, progress, elapsed time, ETA and files.",
+    "description": "Inspect all Render Queue entries, including user-started jobs, and editor/external render flags. Bridge-owned jobs also report frame counts and ETA. inspect_outputs explicitly opts into reading only saved render settings and checking a bounded exact file prefix (at most five queue entries per page); matching nonempty files may predate the job or be incomplete. The active document is only a candidate when a Picture Viewer job is running outside the queue; its exact history and progress are not exposed by the Python SDK. Page the queue with offset/limit.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "job_id": {
           "type": "string"
+        },
+        "inspect_outputs": {
+          "type": "boolean"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
         }
       },
       "required": [],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "rendering"
   },
   {
     "name": "get_render_image",
@@ -1110,7 +1303,8 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "rendering"
   },
   {
     "name": "get_request_status",
@@ -1128,7 +1322,8 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "system"
   },
   {
     "name": "list_jobs",
@@ -1146,7 +1341,8 @@
       "required": [],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "system"
   },
   {
     "name": "cancel_python_job",
@@ -1164,7 +1360,8 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "python"
   },
   {
     "name": "run_batch",
@@ -1200,7 +1397,8 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "system"
   },
   {
     "name": "set_keyframe",
@@ -1247,7 +1445,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "entities"
   },
   {
     "name": "animate_parameter",
@@ -1414,7 +1613,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "animation"
   },
   {
     "name": "remove_keyframe",
@@ -1448,7 +1648,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "animation"
   },
   {
     "name": "remove_animation_track",
@@ -1477,12 +1678,13 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "animation"
   },
   {
     "name": "add_user_data",
     "title": "Add User Data",
-    "description": "Add a scalar, bool, or text custom property to an entity.",
+    "description": "Add scalar, bool, text, vector or color custom property with optional initial value, minimum, maximum, step, default value and units (real/integer only).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1498,7 +1700,69 @@
             "float",
             "integer",
             "bool",
-            "text"
+            "text",
+            "vector",
+            "color"
+          ]
+        },
+        "minimum": {
+          "type": "number"
+        },
+        "maximum": {
+          "type": "number"
+        },
+        "step": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "enum": [
+            "none",
+            "percent",
+            "degree",
+            "meter"
+          ]
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            }
+          ]
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            }
           ]
         },
         "request_id": {
@@ -1515,7 +1779,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "user_data"
   },
   {
     "name": "remove_user_data",
@@ -1546,12 +1811,13 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "user_data"
   },
   {
     "name": "set_mesh",
     "title": "Set Mesh",
-    "description": "Edit point positions of an existing polygon object, preserving topology.",
+    "description": "Edit editable polygon points; optional faces (triangles/quads) permits topology changes with topology_confirm=true. Point count alone cannot be changed. Existing indexed UV/weight/selection tags may block topology changes to protect their data.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1570,6 +1836,22 @@
           },
           "maxItems": 100000
         },
+        "faces": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minItems": 3,
+            "maxItems": 4
+          },
+          "maxItems": 100000
+        },
+        "topology_confirm": {
+          "type": "boolean"
+        },
         "request_id": {
           "type": "string",
           "minLength": 8,
@@ -1583,12 +1865,13 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "modeling"
   },
   {
     "name": "set_mesh_selection",
     "title": "Set Mesh Selection",
-    "description": "Replace point or polygon component selection on editable polygon geometry. An edge index is polygon index * 4 + side (0-3).",
+    "description": "Replace editable polygon point/edge/polygon selection. Legacy edges use polygon index*4+side. edge_index_space=unique uses the get_mesh edges=true mapping. activate=true switches to the matching component mode and object.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1611,6 +1894,16 @@
           },
           "maxItems": 100000
         },
+        "edge_index_space": {
+          "type": "string",
+          "enum": [
+            "polygon",
+            "unique"
+          ]
+        },
+        "activate": {
+          "type": "boolean"
+        },
         "request_id": {
           "type": "string",
           "minLength": 8,
@@ -1625,7 +1918,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "modeling"
   },
   {
     "name": "list_mograph_clones",
@@ -1648,17 +1942,55 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "mograph"
   },
   {
     "name": "create_render_data",
     "title": "Create Render Data",
-    "description": "Duplicate active render settings and activate the named copy; leaves previous settings intact.",
+    "description": "Duplicate active render settings or update an existing uniquely named preset with update_existing=true. Set resolution, render engine name or installed numeric ID, optional frame range and activate (default true).",
     "inputSchema": {
       "type": "object",
       "properties": {
         "name": {
           "type": "string"
+        },
+        "update_existing": {
+          "type": "boolean"
+        },
+        "activate": {
+          "type": "boolean"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 16384
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 16384
+        },
+        "render_engine": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "standard",
+                "physical",
+                "redshift"
+              ]
+            },
+            {
+              "type": "integer"
+            }
+          ]
+        },
+        "start": {
+          "type": "integer"
+        },
+        "end": {
+          "type": "integer"
         },
         "request_id": {
           "type": "string",
@@ -1672,17 +2004,47 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "shot_setup"
   },
   {
     "name": "create_take",
     "title": "Create Take",
-    "description": "Create a named child take under the current take without switching it.",
+    "description": "Create a named child take, optionally choose parent, camera and render settings handles. Set update_existing=true to edit a uniquely named take; null camera/render_data inherits from parent. activate=true switches to the take.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "name": {
           "type": "string"
+        },
+        "parent": {
+          "type": "string"
+        },
+        "camera": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "render_data": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "update_existing": {
+          "type": "boolean"
+        },
+        "activate": {
+          "type": "boolean"
         },
         "request_id": {
           "type": "string",
@@ -1696,16 +2058,23 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "shot_setup"
   },
   {
     "name": "set_material_surface",
     "title": "Set Material Surface",
-    "description": "Edit color and luminance of a classic standard material. Does not modify node materials.",
+    "description": "Set surface properties in the material\u2019s own node space. Uses unique verified surface ports; reports unsupported or connected fields instead of changing the wrong shader. For classic Standard color/luminance are supported. Select space or node for ambiguous graphs; connected inputs are preserved.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "id": {
+          "type": "string"
+        },
+        "space": {
+          "type": "string"
+        },
+        "node": {
           "type": "string"
         },
         "color": {
@@ -1715,6 +2084,32 @@
           },
           "minItems": 3,
           "maxItems": 3
+        },
+        "roughness": {
+          "type": "number"
+        },
+        "metalness": {
+          "type": "number"
+        },
+        "ior": {
+          "type": "number"
+        },
+        "reflectance": {
+          "type": "number"
+        },
+        "transmission": {
+          "type": "number"
+        },
+        "emission_color": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "emission_strength": {
+          "type": "number"
         },
         "luminance": {
           "type": "array",
@@ -1726,6 +2121,10 @@
         },
         "enable_luminance": {
           "type": "boolean"
+        },
+        "reflection_layer": {
+          "type": "integer",
+          "minimum": 0
         },
         "request_id": {
           "type": "string",
@@ -1739,12 +2138,13 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "node_graphs"
   },
   {
     "name": "list_graph_nodes",
     "title": "List Graph Nodes",
-    "description": "Read root-level nodes for a selected material node space.",
+    "description": "Read nodes and their input/output port identifiers on material graphs or XPresso (space=xpresso, id is object or tag). include_values=true adds detailed labels, values and wires; offset/query apply to detailed view.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1758,6 +2158,16 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 1000
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "query": {
+          "type": "string"
+        },
+        "include_values": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1765,7 +2175,8 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "node_graphs"
   },
   {
     "name": "remove_entity",
@@ -1794,7 +2205,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "entities"
   },
   {
     "name": "save_document",
@@ -1818,7 +2230,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "document"
   },
   {
     "name": "open_document",
@@ -1847,7 +2260,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "document"
   },
   {
     "name": "merge_scene_file",
@@ -1876,7 +2290,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "document"
   },
   {
     "name": "close_document",
@@ -1900,7 +2315,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "document"
   },
   {
     "name": "reset_scene",
@@ -1922,17 +2338,51 @@
       "required": [],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "document"
   },
   {
     "name": "search_assets",
     "title": "Search Assets",
-    "description": "Search Asset Browser file assets by name or exact identifier, bounded to local repository metadata.",
+    "description": "Find local Asset Browser metadata. Match every query word against names, identifiers, categories and keywords, ranking exact names and phrases first. Filter by asset_type, category name/path or ID, and keyword names or IDs. semantic=true reports a lexical fallback when no public semantic SDK is available. No downloads; bounded is true if the search budget or result limit was reached.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "query": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 256
+        },
+        "asset_type": {
+          "type": "string",
+          "enum": [
+            "all",
+            "object",
+            "model",
+            "material",
+            "scene",
+            "texture",
+            "image",
+            "movie",
+            "file",
+            "category",
+            "keyword"
+          ]
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "keywords": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "maxItems": 16
+        },
+        "semantic": {
+          "type": "boolean"
         },
         "limit": {
           "type": "integer",
@@ -1940,17 +2390,16 @@
           "maximum": 200
         }
       },
-      "required": [
-        "query"
-      ],
+      "required": [],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "assets"
   },
   {
     "name": "insert_asset",
     "title": "Insert Asset",
-    "description": "Insert an explicitly trusted object or material asset using its Cinema 4D asset ID.",
+    "description": "Insert an explicitly trusted object or material asset using its Cinema 4D asset ID. Return handles of new objects, tags and materials. Native Asset Browser insertion can resolve dependencies; textures and other file types are not inserted.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1974,7 +2423,54 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "assets"
+  },
+  {
+    "name": "publish_asset",
+    "title": "Publish Asset",
+    "description": "Create a new private asset in the local Cinema 4D user-preferences repository from a user-created scene object or material. This stores connected dependencies and is not a scene undo operation. No overwrite or external repositories. Call only after explicit user approval of the entity, name and local storage; user_created and confirm must both be true. A native C4D Yes/No dialog must also be accepted by the owner before storage.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "category_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "user_created": {
+          "type": "boolean",
+          "const": true
+        },
+        "confirm": {
+          "type": "boolean",
+          "const": true
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128,
+          "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "user_created",
+        "confirm"
+      ],
+      "additionalProperties": false
+    },
+    "write": true,
+    "group": "assets"
   },
   {
     "name": "list_graph_node_assets",
@@ -1997,7 +2493,8 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "node_graphs"
   },
   {
     "name": "export_scene",
@@ -2038,12 +2535,13 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "document"
   },
   {
     "name": "start_render",
     "title": "Start Render",
-    "description": "Queue an isolated single-frame render (PNG by default) in a new subfolder, using a scene snapshot. Refuses to alter other render queue jobs. passes adds render passes (Redshift AOVs or Standard multi-passes) as one layered 32-bit EXR per frame, or as separate files with separate_passes; \"scene\" keeps the passes already set up in the scene.",
+    "description": "Queue an isolated single-frame render (PNG by default) in a new subfolder, using a scene snapshot. Refuses to alter other render queue jobs. to_picture_viewer shows the completed still in Cinema 4D, using its public bitmap viewer (not a live render or sequence playback). passes adds render passes (Redshift AOVs or Standard multi-passes) as one layered 32-bit EXR per frame, or as separate files with separate_passes; \"scene\" keeps the passes already set up in the scene.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2108,6 +2606,9 @@
         "separate_passes": {
           "type": "boolean"
         },
+        "to_picture_viewer": {
+          "type": "boolean"
+        },
         "request_id": {
           "type": "string",
           "minLength": 8,
@@ -2120,7 +2621,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "rendering"
   },
   {
     "name": "start_queued_render",
@@ -2211,12 +2713,13 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "rendering"
   },
   {
     "name": "render_to_file_blocking",
     "title": "Render To File Blocking",
-    "description": "Queue a single-frame snapshot and wait on the MCP client for the owned job; Cinema 4D is not intentionally blocked. passes adds render passes (Redshift AOVs or Standard multi-passes) as one layered 32-bit EXR per frame, or as separate files with separate_passes; \"scene\" keeps the passes already set up in the scene.",
+    "description": "Queue a single-frame snapshot and wait on the MCP client for the owned job; Cinema 4D is not intentionally blocked. to_picture_viewer optionally shows the completed still. passes adds render passes (Redshift AOVs or Standard multi-passes) as one layered 32-bit EXR per frame, or as separate files with separate_passes; \"scene\" keeps the passes already set up in the scene.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2281,6 +2784,9 @@
         "separate_passes": {
           "type": "boolean"
         },
+        "to_picture_viewer": {
+          "type": "boolean"
+        },
         "request_id": {
           "type": "string",
           "minLength": 8,
@@ -2293,7 +2799,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "rendering"
   },
   {
     "name": "render_preview_image",
@@ -2336,12 +2843,13 @@
       "required": [],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "rendering"
   },
   {
     "name": "capture_viewport",
     "title": "Capture Viewport",
-    "description": "Fast hardware-preview render through the active scene camera; an approximation, not a literal UI capture. Shows the image in the result. Without directory it is kept in a private preview folder, where only the latest 20 are retained. Without width/height the scene aspect ratio is kept (longest side 768); the maximum is 1024.",
+    "description": "Fast hardware-preview render through the render camera; view=editor instead approximates the current active editor camera using a detached snapshot and viewport aspect ratio. Returns editor camera, frame bounds and projection metadata when available. Grid, gizmos and HUD cannot be captured with the public Cinema 4D Python SDK. Shows the image in the result. Without directory it is kept in a private preview folder, where only the latest 20 are retained. Without width/height the render or requested editor aspect ratio is kept (longest side 768); the maximum is 1024.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2361,6 +2869,13 @@
           "minimum": 16,
           "maximum": 8192
         },
+        "view": {
+          "type": "string",
+          "enum": [
+            "render",
+            "editor"
+          ]
+        },
         "request_id": {
           "type": "string",
           "minLength": 8,
@@ -2371,7 +2886,8 @@
       "required": [],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "rendering"
   },
   {
     "name": "stop_render",
@@ -2395,7 +2911,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "rendering"
   },
   {
     "name": "remove_queued_render",
@@ -2419,7 +2936,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "rendering"
   },
   {
     "name": "call_command",
@@ -2454,12 +2972,13 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "system"
   },
   {
     "name": "set_take_override",
     "title": "Set Take Override",
-    "description": "Set a numeric/vector transform override on a uniquely named non-main take.",
+    "description": "Set a parameter override on a uniquely named non-main take, or select it by handle. Use channel for legacy transform overrides or parameter symbol/ID for a generic described, non-scripted parameter.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2467,6 +2986,9 @@
           "type": "string"
         },
         "take_name": {
+          "type": "string"
+        },
+        "take_id": {
           "type": "string"
         },
         "channel": {
@@ -2477,13 +2999,54 @@
             "scale"
           ]
         },
+        "parameter": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            }
+          ]
+        },
         "value": {
-          "type": "array",
-          "items": {
-            "type": "number"
-          },
-          "minItems": 3,
-          "maxItems": 3
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "object"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "request_id": {
           "type": "string",
@@ -2494,18 +3057,17 @@
       },
       "required": [
         "id",
-        "take_name",
-        "channel",
         "value"
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "shot_setup"
   },
   {
     "name": "send_modeling_command",
     "title": "Send Modeling Command",
-    "description": "Model an object. make_editable, current_state (with deformers applied) and connect (an object with its children as one mesh) add a new object and keep the original. All others edit an editable polygon object in place and use selection, set with set_mesh_selection. subdivide: levels, smooth. optimize: tolerance; welds points. mirror: axis, offset, tolerance; adds the mirrored half in object space. extrude, inset, bevel: offset (bevel also levels), group keeps neighbouring polygons together. split copies nothing: it moves the selected polygons into a new object.",
+    "description": "Model an object. make_editable, current_state (with deformers applied) and connect (an object with its children as one mesh) add a new object and keep the original. All others edit an editable polygon object in place and use selection, set with set_mesh_selection. subdivide: levels, smooth. optimize: tolerance; welds points. mirror: axis, offset, tolerance; adds the mirrored half in object space. extrude, inset, bevel: offset (bevel also levels), group keeps neighbouring polygons together. split copies nothing: it moves the selected polygons into a new object. explode_segments creates individual spline objects from a multi-segment spline without replacing the original. Optimize options explicitly enable/disable welding, degenerate polygon removal and unused point removal.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2531,7 +3093,8 @@
             "split",
             "disconnect",
             "delete",
-            "melt"
+            "melt",
+            "explode_segments"
           ]
         },
         "name": {
@@ -2572,6 +3135,15 @@
         "group": {
           "type": "boolean"
         },
+        "optimize_points": {
+          "type": "boolean"
+        },
+        "optimize_polygons": {
+          "type": "boolean"
+        },
+        "optimize_unused_points": {
+          "type": "boolean"
+        },
         "request_id": {
           "type": "string",
           "minLength": 8,
@@ -2585,15 +3157,19 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "modeling"
   },
   {
     "name": "apply_node_material_graph",
     "title": "Apply Node Material Graph",
-    "description": "Create a Standard or Redshift node material: default graph plus built-in nodes, port values and wires. Default nodes are addressed by node ID or short name (standardmaterial, output). A port is its full ID; nested ports use \"port/path\". Texture paths must be existing absolute files. Never modifies an existing material.",
+    "description": "Create a Standard/Redshift graph or extend an existing material by id. Existing nodes are referenced by returned path/id, or an unambiguous short asset alias. Transactional additions, port values, wiring and explicit disconnections. Does not replace connected ports unless replace_connections=true. Only known built-in non-script node families accepted.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "id": {
+          "type": "string"
+        },
         "name": {
           "type": "string"
         },
@@ -2604,9 +3180,12 @@
             "redshift"
           ]
         },
+        "space": {
+          "type": "string"
+        },
         "nodes": {
           "type": "array",
-          "maxItems": 32,
+          "maxItems": 64,
           "items": {
             "type": "object",
             "properties": {
@@ -2629,11 +3208,11 @@
         },
         "values": {
           "type": "object",
-          "description": "Port values of default nodes: {\"standardmaterial\":{\"<port ID>\":[1,0,0]}}"
+          "description": "Port values by existing node ID/path/alias or new node key."
         },
         "connections": {
           "type": "array",
-          "maxItems": 64,
+          "maxItems": 128,
           "items": {
             "type": "object",
             "properties": {
@@ -2659,6 +3238,39 @@
             "additionalProperties": false
           }
         },
+        "disconnect_inputs": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "properties": {
+              "node": {
+                "type": "string"
+              },
+              "port": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "node",
+              "port"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "remove_nodes": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string"
+          }
+        },
+        "confirm_remove": {
+          "type": "boolean"
+        },
+        "replace_connections": {
+          "type": "boolean"
+        },
         "request_id": {
           "type": "string",
           "minLength": 8,
@@ -2666,22 +3278,49 @@
           "description": "Optional. Resending the same ID and arguments returns the first result instead of repeating the edit."
         }
       },
-      "required": [
-        "name",
-        "engine"
-      ],
+      "required": [],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "node_graphs"
+  },
+  {
+    "name": "list_xpresso_operators",
+    "title": "List Xpresso Operators",
+    "description": "List built-in non-script XPresso operator constants and IDs. Discover ports via list_graph_nodes after creating a node.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "write": false,
+    "group": "node_graphs"
   },
   {
     "name": "apply_xpresso_graph",
     "title": "Apply Xpresso Graph",
-    "description": "Add a new XPresso tag with a connected scalar constant and result operator; no Python nodes or edits to existing tags.",
+    "description": "Build an XPresso graph on an object, or edit a specific XPresso tag. Supply nodes (key/operator symbol or numeric ID from list_xpresso_operators, parameters, optional input/output port IDs), and connection selectors (port main:sub ID or #index). Legacy value creates constant->result. Built-in non-script operators only; existing connected inputs require explicit replacement.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "id": {
+          "type": "string"
+        },
+        "tag": {
           "type": "string"
         },
         "name": {
@@ -2690,6 +3329,181 @@
         "value": {
           "type": "number"
         },
+        "nodes": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "operator": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "x": {
+                "type": "integer"
+              },
+              "y": {
+                "type": "integer"
+              },
+              "parameters": {
+                "type": "object"
+              },
+              "object": {
+                "type": "string"
+              },
+              "inputs": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    }
+                  ]
+                }
+              },
+              "outputs": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "required": [
+              "key",
+              "operator"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "values": {
+          "type": "object"
+        },
+        "add_ports": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "properties": {
+              "node": {
+                "type": "string"
+              },
+              "direction": {
+                "type": "string",
+                "enum": [
+                  "input",
+                  "output"
+                ]
+              },
+              "parameter": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    }
+                  }
+                ]
+              }
+            },
+            "required": [
+              "node",
+              "direction",
+              "parameter"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "disconnect_inputs": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "properties": {
+              "node": {
+                "type": "string"
+              },
+              "port": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "node",
+              "port"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "connections": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "out": {
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              },
+              "in": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "out",
+              "to",
+              "in"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "replace_connections": {
+          "type": "boolean"
+        },
         "request_id": {
           "type": "string",
           "minLength": 8,
@@ -2698,18 +3512,17 @@
         }
       },
       "required": [
-        "id",
-        "name",
-        "value"
+        "id"
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "node_graphs"
   },
   {
     "name": "set_graph_port",
     "title": "Set Graph Port",
-    "description": "Set a number, boolean, RGB value or texture path on an input port of a material graph node. Nested ports use \"port/path\"; texture files must exist.",
+    "description": "Set number, boolean, vector/RGB or existing texture path on a node material port. For XPresso space=xpresso, port is a main:sub ID, unique main ID or #index, only writable described non-script inputs. Connected ports are refused unless replace_connection=true.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2746,6 +3559,9 @@
             }
           ]
         },
+        "replace_connection": {
+          "type": "boolean"
+        },
         "request_id": {
           "type": "string",
           "minLength": 8,
@@ -2762,12 +3578,13 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "node_graphs"
   },
   {
     "name": "remove_graph_node",
     "title": "Remove Graph Node",
-    "description": "Remove an explicitly identified top-level material graph node with transaction undo.",
+    "description": "Remove an identified material graph or XPresso node, with undo. Explicit confirmation required.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2799,7 +3616,8 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "node_graphs"
   },
   {
     "name": "exec_python",
@@ -2825,7 +3643,21 @@
       ],
       "additionalProperties": false
     },
-    "write": true
+    "write": true,
+    "group": "python"
+  },
+  {
+    "name": "get_renderer_capabilities",
+    "title": "Get Renderer Capabilities",
+    "description": "Inspect the actual installed renderer registrations, active render engine, and relevant Octane/Redshift object, material and video-post plugins. Reports discovered IDs rather than guessing them. Registration does not prove render availability or licensing.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "write": false,
+    "group": "rendering"
   },
   {
     "name": "get_python_status",
@@ -2843,6 +3675,7 @@
       ],
       "additionalProperties": false
     },
-    "write": false
+    "write": false,
+    "group": "python"
   }
 ]

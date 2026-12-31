@@ -11,9 +11,11 @@ async def main():
    init=await s.initialize()
    tools=(await s.list_tools()).tools
    print(init.serverInfo.name,init.serverInfo.version,len(tools))
-   for name,args in [('ping',{}),('list_documents',{}),('get_document_settings',{}),('get_scene_summary',{}),('list_entities',{'limit':5}),('list_textures',{}),('get_selection',{}),('list_layers',{}),('list_plugins',{'query':'Cube','limit':2}),('list_jobs',{}),('get_render_status',{}),('run_batch',{'calls':[{'name':'ping','arguments':{}},{'name':'list_jobs','arguments':{}}]})]:
+   for name,args in [('ping',{}),('list_documents',{}),('get_document_settings',{}),('get_scene_summary',{}),('get_renderer_capabilities',{}),('list_entities',{'limit':5}),('list_textures',{}),('get_selection',{}),('list_layers',{}),('list_plugins',{'query':'Cube','limit':2}),('list_jobs',{}),('get_render_status',{}),('run_batch',{'calls':[{'name':'ping','arguments':{}},{'name':'list_jobs','arguments':{}}]})]:
     result=await s.call_tool(name,args);assert not result.isError,(name,result.content)
     print(name,'OK')
+   renderer=json.loads((await s.call_tool('get_renderer_capabilities',{})).content[0].text)
+   print("Renderer",renderer["active"],"registered:",{name:entry["detected"] for name,entry in renderer["renderer_registrations"].items()})
    ping=json.loads((await s.call_tool('ping',{})).content[0].text)
    if not ping['write_enabled']:
     denied=await s.call_tool('create_entity',{'kind':'cube','name':'READONLY CHECK'})

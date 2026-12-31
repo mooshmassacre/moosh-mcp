@@ -1,0 +1,25 @@
+# Production validation checklist
+
+Offline and live tests are separate gates. Registration of a renderer alone is not proof of a valid render license, GPU compatibility, or correct pixels.
+
+## Version and distribution
+- [ ] All portable tests pass using `tests/run_offline.py`.
+- [ ] GitHub Actions succeeds on macOS, Windows and Linux after the approved push.
+- [ ] Install the tested copy with the owner's approval and preserve the previous plugin.
+- [ ] Reload the Python plugins only after work is saved and the owner approves the reload.
+- [ ] Run temporary-scene self-test while the bridge is stopped; inspect every result and render report. Do not run while another render is active.
+- [ ] Start the bridge in read-only mode, reconnect a client and run `tests/smoke.py`.
+- [ ] With the owner's manual approval in C4D, test scene editing and console separately. Confirm both reset when the app closes.
+
+## Feature cases
+- Materials: create a Standard and Redshift node material; update an existing graph without replacing the material; preserve unedited nodes; read values back; undo; render small preview. Test unsupported/absent ports explicitly.
+- XPresso: build a graph driving a test object's transform, inspect connections, update a node and undo; reject unsupported or Python-bearing nodes.
+- Viewport: compare camera and viewport metadata against the visible editor; if exact screenshot capture is unavailable, return a clear approximation label rather than claiming a UI image.
+- Rendering: start a small owned render and check progress, output and ETA; monitor a manual queue without modifying it. Ensure unrelated renders are never stopped or removed.
+- Assets: search by type/name/category/keyword, inspect identifiers, insert only trusted assets; publication only to the agreed local database and with explicit local approval.
+- Scene: create tags, shaders, objects; choose and sample transforms; edit topology, spline segments and selection; bind Take to RenderData and camera, switch Take, validate override and undo.
+- Updater: trial dependencies installed only in isolated environment, bad release refused; preserve previous installation on failure; client configuration changes back up originals and require owner approval.
+- Renderer: run on the Mac and a supported Windows machine with Standard, Redshift and Octane where actually installed. Verify real output files and engine attribution. Absent or ambiguous engine registration is NOT TESTED, not PASS.
+
+## Automated test evidence
+Record app version, operating system, renderer registration, pass/fail/skip counts, and reproduction details in the release notes. Never copy session tokens, user-specific paths or private scene data into the repository.

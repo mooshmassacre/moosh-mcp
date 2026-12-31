@@ -1,6 +1,6 @@
 """Install the standalone plugin into a Cinema 4D preferences directory (macOS and Windows)."""
 from pathlib import Path
-import argparse, json, os, shutil, sys, time
+import argparse, json, os, shutil, sys, time, uuid, tempfile
 ROOT = Path(__file__).resolve().parent
 def preferences_root():
     if os.name=="nt":return Path(os.environ.get("APPDATA",Path.home()/"AppData/Roaming"))/"Maxon"
@@ -8,29 +8,35 @@ def preferences_root():
 def find_preferences(root):
     """Cinema 4D 2027 preference folders. _p and _x belong to helper processes, not to the app."""
     if not root.is_dir():return []
-    return sorted(d for d in root.iterdir() if "2027" in d.name and (d/"prefs").is_dir() and not d.name.endswith(("_p","_x","_w","_c")))
+    return sorted(d for d in root.iterdir() if "2027" in d.name and (d/"prefs").is_dir() and not d.name.endswith(("_p","_x","_w","_c","_m")))
 def install(prefs):
-    dest=prefs/"plugins/Moosh MCP"
-    legacy=prefs/"plugins/MooshMCPBridge"
-    if dest.exists() or legacy.exists():
-        backup_root=prefs/"Moosh MCP backups"
-        backup_root.mkdir(exist_ok=True)
-        stamp=time.strftime("%Y%m%d-%H%M%S")
-        if dest.exists():
-            backup=backup_root/(stamp+"-current")
-            shutil.copytree(dest,backup)
-            print("Backup:",backup)
-        if legacy.exists():
-            backup=backup_root/(stamp+"-legacy")
-            shutil.move(str(legacy),str(backup))
-            print("Previous plugin preserved:",backup)
-    dest.mkdir(parents=True,exist_ok=True)
+    prefs=Path(prefs)
+    plugins=prefs/"plugins";dest=plugins/"Moosh MCP";legacy=plugins/"MooshMCPBridge"
+    if any(p.is_symlink() or (p.exists() and not p.is_dir()) for p in (plugins,dest,legacy)):raise RuntimeError("Unexpected plugin directory; nothing changed")
     src=ROOT/"plugin/Moosh MCP"
-    for item in ("moosh_bridge.pyp","tools.json"):shutil.copy2(src/item,dest/item)
-    shutil.copytree(src/"res",dest/"res",dirs_exist_ok=True)
-    # Lets the panel find this clone for updates.
-    python=ROOT/(".venv/Scripts/python.exe" if os.name=="nt" else ".venv/bin/python")
-    (dest/"source.json").write_text(json.dumps({"root":str(ROOT),"python":str(python if python.exists() else sys.executable),"prefs":str(prefs)}),encoding="utf-8")
+    # Stage everything outside the plugin search path. A failed copy leaves the installed plugin untouched.
+    with tempfile.TemporaryDirectory(prefix="Moosh MCP install-",dir=prefs) as temp:
+        temp=Path(temp);staged=temp/"candidate";staged.mkdir()
+        for item in ("moosh_bridge.pyp","tools.json"):shutil.copy2(src/item,staged/item)
+        shutil.copytree(src/"res",staged/"res")
+        python=ROOT/(".venv/Scripts/python.exe" if os.name=="nt" else ".venv/bin/python")
+        (staged/"source.json").write_text(json.dumps({"root":str(ROOT),"python":str(python if python.exists() else sys.executable),"prefs":str(prefs)}),encoding="utf-8")
+        plugins.mkdir(exist_ok=True)
+        # Backups are deliberately kept outside plugins and never overwritten.
+        backup_root=prefs/"Moosh MCP backups";previous={}
+        stamp=time.strftime("%Y%m%d-%H%M%S")+"-"+uuid.uuid4().hex[:8]
+        try:
+            for old,suffix in ((dest,"current"),(legacy,"legacy")):
+                if old.exists():
+                    backup_root.mkdir(exist_ok=True)
+                    backup=backup_root/(stamp+"-"+suffix)
+                    os.replace(old,backup);previous[old]=backup
+                    print("Backup:",backup)
+            os.replace(staged,dest)
+        except BaseException:
+            for old,backup in previous.items():
+                if not old.exists():os.replace(backup,old)
+            raise
     return dest
 def main():
     # A redirected Windows console may be unable to print some folder names.

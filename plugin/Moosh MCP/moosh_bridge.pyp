@@ -4,7 +4,7 @@ import collections, hashlib, json, os, re, shutil, sys, time, uuid, queue, threa
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION="0.7.0"
+VERSION="0.8.0"
 PORT=5577
 # Private development IDs; obtain registered Plugin IDs before public distribution.
 TIMER_ID=1069781
@@ -18,6 +18,58 @@ STATE_DIR=Path.home()/".moosh-c4d-mcp"
 STATE_FILE=STATE_DIR/"connection.json"
 CATALOG=json.loads((Path(__file__).parent/"tools.json").read_text(encoding="utf-8"))
 TOOLS={t["name"]:t for t in CATALOG}
+PROFILE="all"
+PROFILES={"all":None,"inspect":frozenset(),"model":frozenset(("entities","modeling","hierarchy","transforms","selection","animation","mograph","layers","user_data","node_graphs","assets","document","shot_setup","system")),"render":frozenset(("rendering","document","shot_setup","system","entities","selection","transforms","layers","node_graphs","assets"))}
+PROFILE_LABELS=("All tools","Inspect only","Scene authoring","Render production")
+PROFILE_NAMES=tuple(PROFILES)
+ALWAYS_TOOLS={"ping","get_request_status","list_jobs"}
+PYTHON_TOOLS={"exec_python","get_python_status","cancel_python_job"}
+# Restrict higher-risk operations explicitly: a toolset never grants Python or write access.
+PROFILE_EXCLUDE={"call_command","open_document","close_document","reset_scene","new_document","set_active_document","save_document","merge_scene_file","export_scene","remove_queued_render","publish_asset"}
+def permitted_tools(profile=None):
+    profile=PROFILE if profile is None else profile
+    if profile not in PROFILES:raise ValueError("Unknown tool profile")
+    if profile=="all":return set(TOOLS)
+    names=set(ALWAYS_TOOLS)
+    for name,tool in TOOLS.items():
+        if name in PYTHON_TOOLS or name in PROFILE_EXCLUDE:continue
+        group=tool.get("group","bridge")
+        if not tool["write"]:names.add(name);continue
+        if group in PROFILES[profile] and (name not in ("run_batch","apply_edits") or profile!="inspect"):names.add(name)
+    return names
+def require_profile(name,args):
+    if name not in permitted_tools():raise PermissionError(f"Tool {name} is disabled by the {PROFILE} profile. Change profiles locally in Cinema 4D.")
+    # In addition to checking each dispatched call, deny a batch before any scene edits.
+    if name in ("apply_edits","run_batch"):
+        for call in args.get("calls",[]):
+            if not isinstance(call,dict) or call.get("name") not in permitted_tools():
+                raise PermissionError("A batch contains a tool disabled by the active profile")
+def profile_settings(value=None):
+    global PROFILE
+    path=STATE_DIR/"profile.json"
+    if value is None:
+        try:found=json.loads(path.read_text(encoding="utf-8")).get("profile")
+        except (OSError,ValueError,AttributeError):found=None
+        PROFILE=found if isinstance(found,str) and found in PROFILES else "all"
+    else:
+        if value not in PROFILES:raise ValueError("Unknown tool profile")
+        ensure_state_dir()
+        # Atomic so adapters never see a half-written selection.
+        tmp=path.with_name("profile."+uuid.uuid4().hex+".tmp")
+        try:
+            with os.fdopen(os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w",encoding="utf-8") as f:
+                json.dump({"profile":value,"tools":sorted(permitted_tools(value))},f)
+            os.replace(tmp,path)
+        finally:
+            if tmp.exists():tmp.unlink()
+        changed=PROFILE!=value
+        PROFILE=value
+        if HTTP:
+            if changed:
+                set_write(False);set_python(False)
+            connection_file()
+        activity("tool profile","selected",detail=value)
+    return PROFILE
 JOBS=queue.Queue(maxsize=64)
 INSTANCE=uuid.uuid4().hex
 STARTED=time.monotonic()
@@ -30,6 +82,7 @@ LAST_UNDO=None
 RENDER_JOBS={}
 TEST_RENDER=None
 PYTHON_ENABLED=False
+PERSISTENT_PYTHON=False
 PYTHON_UNTIL=0.0
 PYTHON_JOBS={}
 PYTHON_QUEUE=queue.Queue(maxsize=1)
@@ -99,6 +152,7 @@ def run_entry(entry):
         args=entry["args"]
     update={}
     try:
+        require_profile(entry["name"],args)
         result=dispatch(entry["name"],args)
         json.dumps(result,allow_nan=False)
         update={"state":"finished","result":result}
@@ -144,6 +198,15 @@ def connected_clients():
 def python_enabled():
     return PYTHON_ENABLED
 
+def persistent_python_enabled():
+    return bool(PERSISTENT_PYTHON and WRITE and python_enabled() and PROFILE=="all")
+
+def may_edit_script_entity(obj):
+    # This explicit permission is for Python-bearing entities, not OSL/COFFEE.
+    name=obj.GetTypeName().casefold()
+    return persistent_python_enabled() and ("python" in name or obj.GetType() in {getattr(c4d,n,None) for n in ("Opython","Omgpython","Tpython","Fpython","Opythonfield")}) and not any(x in name for x in ("osl","coffee","c.o.f.f.e.e."))
+
+
 def python_view(j):
     out={k:v for k,v in j.items() if not k.startswith("_")}
     if j.get("_started"):out["elapsed_seconds"]=round((j.get("_finished") or time.monotonic())-j["_started"],2)
@@ -186,7 +249,7 @@ def run_python_job(jid,code):
     with PYTHON_LOCK:
         job=PYTHON_JOBS.get(jid)
         if job is None or job["state"]!="pending":return
-        if not python_enabled():job.update(state="cancelled",error="Full console disabled before execution");return
+        if not python_enabled() or "exec_python" not in permitted_tools():job.update(state="cancelled",error="Full console or Python tool profile disabled before execution");return
         job.update(state="running",_started=time.monotonic())
     class Live(io.TextIOBase):
         """Publishes output as it is written, so status polls can show it."""
@@ -249,7 +312,7 @@ def connection_file():
     temp=STATE_DIR/(f"connection.{uuid.uuid4().hex}.tmp")
     fd=os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
     with os.fdopen(fd,"w",encoding="utf-8") as f:
-        json.dump({"host":"127.0.0.1","port":PORT,"token":TOKEN,"session":INSTANCE},f)
+        json.dump({"host":"127.0.0.1","port":PORT,"token":TOKEN,"session":INSTANCE,"profile":PROFILE,"tools":sorted(permitted_tools())},f)
     os.replace(temp,STATE_FILE)
 
 def json_value(v):
@@ -260,6 +323,11 @@ def json_value(v):
         items=[v.ObjectFromIndex(active(),i) for i in range(v.GetObjectCount())]
         return {"objects":[{"id":handle(o),"name":o.GetName(),"flags":v.GetFlags(i)} for i,o in enumerate(items) if o is not None]}
     if isinstance(v,c4d.BaseList2D): return {"id":handle(v),"name":v.GetName(),"type":v.GetType()}
+    font_type=getattr(c4d,"FontData",None)
+    if isinstance(font_type,type) and isinstance(v,font_type):
+        bc=v.GetFont()
+        if bc is None:return None
+        return {"display":c4d.bitmaps.GeClipMap.GetFontName(bc,c4d.GE_FONT_NAME_DISPLAY),"postscript":c4d.bitmaps.GeClipMap.GetFontName(bc,c4d.GE_FONT_NAME_POSTSCRIPT)}
     if isinstance(v,float) and not math.isfinite(v): return None
     if isinstance(v,(str,int,float,bool)) or v is None: return v
     if isinstance(v,dict):return {str(k):json_value(x) for k,x in v.items()}
@@ -267,7 +335,7 @@ def json_value(v):
     return {"unsupported_type":type(v).__name__}
 
 def vector(v):
-    if not isinstance(v,list) or len(v)!=3 or not all(isinstance(x,(int,float)) and math.isfinite(x) for x in v): raise ValueError("Expected three finite vector values")
+    if not isinstance(v,list) or len(v)!=3 or not all(isinstance(x,(int,float)) and not isinstance(x,bool) and math.isfinite(x) for x in v): raise ValueError("Expected three finite vector values")
     return c4d.Vector(*v)
 
 def siblings(node):
@@ -344,12 +412,68 @@ def descid(value):
     if not isinstance(value,list) or not value or len(value)>3 or not all(isinstance(x,int) for x in value):raise ValueError("Invalid DescID")
     return c4d.DescID(*(c4d.DescLevel(x) for x in value))
 def desc_parts(d):return [d[i].id for i in range(d.GetDepth())]
-def xform(obj):return {"position":json_value(obj.GetRelPos()),"rotation":json_value(obj.GetRelRot()),"scale":json_value(obj.GetRelScale())}
+def world_matrix_values(m):
+    scale=c4d.Vector(m.v1.GetLength(),m.v2.GetLength(),m.v3.GetLength())
+    return {"position":json_value(m.off),"rotation":json_value(c4d.utils.MatrixToHPB(m)),"scale":json_value(scale)}
+
+def xform(obj,space="local"):
+    if space=="global":return world_matrix_values(obj.GetMg())
+    return {"position":json_value(obj.GetRelPos()),"rotation":json_value(obj.GetRelRot()),"scale":json_value(obj.GetRelScale())}
+
 def set_xform(obj,p):
     vals={k:vector(p[k]) for k in ("position","rotation","scale") if k in p}
+    if p.get("space","local")=="global":
+        m=obj.GetMg()
+        if "rotation" in vals or "scale" in vals:
+            old=world_matrix_values(m)
+            # World-space PSR is decomposed. Keep a full matrix for position-only edits.
+            scale=vals.get("scale",vector(old["scale"]))
+            if any(abs(v)<1e-9 for v in (scale.x,scale.y,scale.z)):raise ValueError("World scale must be nonzero")
+            pos=vals.get("position",m.off)
+            m=c4d.utils.HPBToMatrix(vals.get("rotation",vector(old["rotation"])))
+            m.v1*=scale.x;m.v2*=scale.y;m.v3*=scale.z;m.off=pos
+        elif "position" in vals:m.off=vals["position"]
+        obj.SetMg(m)
+        return
     if "position" in vals:obj.SetRelPos(vals["position"])
     if "rotation" in vals:obj.SetRelRot(vals["rotation"])
     if "scale" in vals:obj.SetRelScale(vals["scale"])
+
+def object_path(obj):
+    """Ordinal path identifies a node even when names are duplicated."""
+    indices=[]
+    while obj is not None:
+        index=0;prev=obj.GetPred()
+        while prev is not None:index+=1;prev=prev.GetPred()
+        indices.append(index);obj=obj.GetUp()
+    return list(reversed(indices))
+
+def lookup_object_path(doc,path):
+    first=doc.GetFirstObject()
+    for index in path:
+        obj=first
+        for _ in range(index):
+            if obj is None:raise ValueError("Object missing from scene copy")
+            obj=obj.GetNext()
+        if obj is None:raise ValueError("Object missing from scene copy")
+        first=obj.GetDown()
+    return obj
+
+def sample_transforms(doc,obj,frames,space):
+    # Never scrub the user's scene or evaluate arbitrary scene expressions/generators.
+    for flag in ("CHECKISRUNNING_EXTERNALRENDERING","CHECKISRUNNING_INTERNALRENDERING"):
+        if c4d.CheckIsRunning(getattr(c4d,flag)):raise RuntimeError("Cinema 4D is busy; no sample taken")
+    if not 1<=len(frames)<=100:raise ValueError("Sample 1–100 frames at a time")
+    clone=doc.GetClone()
+    if not clone:raise RuntimeError("Could not clone document")
+    target=lookup_object_path(clone,object_path(obj));fps=clone.GetFps();out=[]
+    for frame in frames:
+        clone.SetTime(c4d.BaseTime(frame,fps))
+        # Animation only; expressions and caches intentionally disabled.
+        if clone.ExecutePasses(None,True,False,False,c4d.BUILDFLAGS_NONE) is False:raise RuntimeError(f"Animation evaluation failed at frame {frame}")
+        out.append({"frame":frame,**xform(target,space)})
+    return {"space":space,"samples":out,"note":"Keyframed transforms only; expressions, simulations and generator caches were not evaluated."}
+
 def check_write():
     if not WRITE:raise PermissionError("Write operations disabled. Enable explicitly from Extensions > Moosh MCP: Toggle Write Access.")
     for s in ("CHECKISRUNNING_EXTERNALRENDERING","CHECKISRUNNING_INTERNALRENDERING","CHECKISRUNNING_PAINTER"):
@@ -363,10 +487,19 @@ def change(doc,obj,fn):
         return fn()
     c4d.StopAllThreads()
     doc.StartUndo()
+    # A successful sentinel guarantees a failed operation rolls back only its
+    # own undo block, never a pre-existing user action.
+    try:
+        if doc.AddUndo(c4d.UNDOTYPE_CHANGE_SMALL,doc.GetActiveRenderData()) is False:
+            raise RuntimeError("Could not start a safe undo block")
+    except BaseException:
+        doc.EndUndo();raise
     try:
         if obj is not None:doc.AddUndo(c4d.UNDOTYPE_CHANGE,obj)
         r=fn()
-    finally:doc.EndUndo()
+    except BaseException:
+        doc.EndUndo();doc.DoUndo();LAST_UNDO=None;c4d.EventAdd();raise
+    doc.EndUndo()
     c4d.EventAdd()
     LAST_UNDO=(doc,doc.GetDirty(c4d.DIRTYFLAGS_ALL))
     return r
@@ -402,7 +535,7 @@ def validate(schema,value,path="arguments"):
 
 # ---- Atomic edit batches ----
 # Only edits that go through change(), so every one of them can be rolled back.
-BATCH_EDITS={"create_entity","set_transform","set_parameters","clone_entity","move_in_hierarchy","create_layer","set_entity_layer","set_layer_flags","set_document_settings","set_keyframe","animate_parameter","remove_keyframe","remove_animation_track","add_user_data","remove_user_data","set_mesh","set_mesh_selection","set_material_surface","assign_material","create_render_data","apply_xpresso_graph","remove_entity","send_modeling_command"}
+BATCH_EDITS={"create_entity","set_transform","set_parameters","clone_entity","move_in_hierarchy","create_layer","set_entity_layer","set_layer_flags","set_keyframe","animate_parameter","remove_keyframe","remove_animation_track","add_user_data","remove_user_data","set_mesh","set_mesh_selection","set_material_surface","assign_material","create_render_data","apply_xpresso_graph","remove_entity","send_modeling_command"}
 REFERENCE=re.compile(r"\$(\d+)((?:\.\w+)+)")
 def resolve_refs(value,results):
     """Replace "$0.id" with field id of the first call's result."""
@@ -434,6 +567,10 @@ def apply_edits(calls):
                 args=resolve_refs(call["arguments"],results)
                 args.pop("request_id",None)
                 validate(TOOLS[call["name"]]["inputSchema"],args)
+                if call["name"]=="create_render_data" and args.get("activate",True):
+                    raise ValueError("Use activate=false for render-data presets in an atomic batch")
+                if call["name"]=="set_mesh_selection" and args.get("activate"):
+                    raise ValueError("Editor component activation is not part of atomic batches")
                 results.append(dispatch(call["name"],args))
             except Exception as e:
                 failure=f"Edit {i} ({call['name']}) failed: {type(e).__name__}: {e}"
@@ -461,34 +598,61 @@ KINDS={
  "redshift_light":"Orslight","redshift_camera":"Orscamera","redshift_sun_sky":"Orssky","redshift_environment":"Orsenvironment","redshift_proxy":"Orsproxy","redshift_volume":"Orsvolume",
 }
 SPLINE_TYPES={"linear":"SPLINETYPE_LINEAR","cubic":"SPLINETYPE_CUBIC","akima":"SPLINETYPE_AKIMA","bspline":"SPLINETYPE_BSPLINE","bezier":"SPLINETYPE_BEZIER"}
-SCRIPT_TYPES={getattr(c4d,n,None) for n in ("Opython","Omgpython","Omgcoffee","Tpython")}|{440000277,440000051}
+SCRIPT_TYPES={getattr(c4d,n,None) for n in ("Opython","Omgpython","Omgcoffee","Tpython","Fpython","Opythonfield","Xpython","ID_OPERATOR_PYTHON")}|{440000277,440000051}
 def is_scripted(obj):
     """Entities that carry source code. Editing those is exec_python by another name."""
-    return obj.GetType() in SCRIPT_TYPES or "python" in obj.GetTypeName().casefold()
+    return obj.GetType() in SCRIPT_TYPES or any(x in obj.GetTypeName().casefold() for x in ("python","coffee","c.o.f.f.e.e.","osl"))
 
 def new_object(p):
     kind=p.get("kind")
-    if (kind is None)==("type_id" not in p):raise ValueError("Give either kind or type_id")
-    if kind=="material":return c4d.BaseMaterial(c4d.Mmaterial)
+    if "type_symbol" in p:
+        if "type_id" in p:raise ValueError("Give either type_symbol or type_id")
+        symbol=p["type_symbol"]
+        pid=getattr(c4d,symbol,None) if re.fullmatch(r"[A-Z][A-Za-z0-9_]+",symbol) else None
+        if not isinstance(pid,int) or isinstance(pid,bool):raise ValueError("Unknown entity type symbol")
+        p={**p,"type_id":pid}
+    if kind in ("tag","shader","video_post","material"):
+        if kind=="material" and "type_id" not in p:return c4d.BaseMaterial(c4d.Mmaterial)
+        if "type_id" not in p:raise ValueError(f"{kind} needs a type_id or type_symbol")
+        pid=p["type_id"]
+        if pid in SCRIPT_TYPES and not persistent_python_enabled():raise PermissionError("Python-bearing entities require explicit persistent Python permission in the panel")
+        plugin_kind={"tag":"TAG","shader":"SHADER","video_post":"VIDEOPOST","material":"MATERIAL"}[kind]
+        if c4d.plugins.FindPlugin(pid,getattr(c4d,"PLUGINTYPE_"+plugin_kind)) is None:raise ValueError(f"{kind} plugin {pid} is unavailable")
+        ctor={"tag":c4d.BaseTag,"shader":c4d.BaseShader,"video_post":c4d.documents.BaseVideoPost,"material":c4d.BaseMaterial}[kind]
+        entity=ctor(pid)
+        if entity is None or (is_scripted(entity) and not may_edit_script_entity(entity)):raise PermissionError("Unsupported or Python-bearing entity; persistent Python requires local approval")
+        return entity
+    if (kind is None)==("type_id" not in p):raise ValueError("Give either named kind or type_id")
     if kind=="spline" or "points" in p:
         if kind!="spline":raise ValueError("points only applies to kind spline")
         pts=[vector(v) for v in p.get("points",[])]
         if len(pts)<2:raise ValueError("A spline needs at least two points")
-        sp=c4d.SplineObject(len(pts),getattr(c4d,SPLINE_TYPES[p.get("spline_type","linear")]))
-        sp.SetAllPoints(pts);sp[c4d.SPLINEOBJECT_CLOSED]=bool(p.get("closed",False));sp.Message(c4d.MSG_UPDATE)
+        spline_type=p.get("spline_type","linear")
+        sp=c4d.SplineObject(len(pts),getattr(c4d,SPLINE_TYPES[spline_type]))
+        segments=p.get("segments")
+        if segments:
+            if sum(segment["count"] for segment in segments)!=len(pts):raise ValueError("Segment point counts must equal total vertices")
+            if not sp.ResizeObject(len(pts),len(segments)):raise RuntimeError("Spline segment allocation failed")
+            for i,segment in enumerate(segments):sp.SetSegment(i,segment["count"],segment.get("closed",False))
+        sp.SetAllPoints(pts)
+        sp[c4d.SPLINEOBJECT_CLOSED]=bool(p.get("closed",False))
+        if "tangents" in p:
+            if spline_type!="bezier" or len(p["tangents"])!=len(pts):raise ValueError("Bezier tangents require one left/right pair per point")
+            for i,tangent in enumerate(p["tangents"]):sp.SetTangent(i,vector(tangent["left"]),vector(tangent["right"]))
+        sp.Message(c4d.MSG_UPDATE)
         return sp
     type_id=p["type_id"] if kind is None else getattr(c4d,KINDS[kind],None)
     if type_id is None:raise ValueError(f"{kind} does not exist in this Cinema 4D version")
-    if type_id in SCRIPT_TYPES:raise PermissionError("Python-bearing objects are not created by this tool")
+    if type_id in SCRIPT_TYPES and not persistent_python_enabled():raise PermissionError("Python-bearing objects require explicit persistent Python permission in the panel")
     if c4d.plugins.FindPlugin(type_id,c4d.PLUGINTYPE_OBJECT) is None:raise ValueError(f"{kind or type_id} is not available; its plugin may not be installed")
     try:obj=c4d.BaseObject(type_id)
     except BaseException as e:raise ValueError(f"Could not create {kind or type_id}: {e}")
-    if is_scripted(obj):raise PermissionError("Python-bearing objects are not created by this tool")
+    if is_scripted(obj) and not may_edit_script_entity(obj):raise PermissionError("Python-bearing objects require explicit persistent Python permission in the panel")
     return obj
 
 # ---- Parameters by numeric ID or symbol ----
 UNITS={"DESC_UNIT_DEGREE":"radians","DESC_UNIT_PERCENT":"fraction (1 = 100%)","DESC_UNIT_METER":"scene units"}
-DATA_NAMES={"DTYPE_BOOL":"boolean","DTYPE_LONG":"integer","DTYPE_REAL":"number","DTYPE_VECTOR":"vector","DTYPE_COLOR":"color","DTYPE_NORMAL":"vector","DTYPE_STRING":"text","DTYPE_FILENAME":"file","DTYPE_TEXTURE":"file","DTYPE_TIME":"time","DTYPE_BASELISTLINK":"link","CUSTOMDATATYPE_INEXCLUDE_LIST":"object_list"}
+DATA_NAMES={"DTYPE_BOOL":"boolean","DTYPE_LONG":"integer","DTYPE_REAL":"number","DTYPE_VECTOR":"vector","DTYPE_COLOR":"color","DTYPE_NORMAL":"vector","DTYPE_STRING":"text","DTYPE_FILENAME":"file","DTYPE_TEXTURE":"file","DTYPE_TIME":"time","DTYPE_BASELISTLINK":"link","CUSTOMDATATYPE_INEXCLUDE_LIST":"object_list","FONTCHOOSER_DATA":"font"}
 SKIPPED={"DTYPE_GROUP","DTYPE_SEPARATOR","DTYPE_BUTTON","DTYPE_STATICTEXT","DTYPE_CHILDREN","DTYPE_POPUP"}
 def dtype_name(dtype):
     for n in (*DATA_NAMES,*SKIPPED):
@@ -526,11 +690,28 @@ def convert(obj,did,bc,value):
     number=isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value)
     if kind=="boolean" and isinstance(value,(bool,int)):return bool(value)
     if kind=="integer":
-        if isinstance(value,str):return param_ids(value)[0]
+        if isinstance(value,str):
+            if bc is not None:
+                cycle=bc.GetContainerInstance(c4d.DESC_CYCLE)
+                if cycle is not None:
+                    matches=[k for k,v in cycle if str(v).casefold()==value.casefold()]
+                    if len(matches)==1:return matches[0]
+            return param_ids(value)[0]
         if isinstance(value,bool) or number and int(value)==value:return int(value)
     if kind=="number" and number:return float(value)
     if kind in ("vector","color"):return vector(value)
     if kind in ("text","file") and isinstance(value,str) and len(value)<=10000:return value
+    if kind=="font" and isinstance(value,str):
+        # GetFontDescription returns its own BaseContainer, not a borrowed
+        # reference into an EnumerateFonts container.
+        clip=c4d.bitmaps.GeClipMap
+        for mode in (c4d.GE_FONT_NAME_DISPLAY,c4d.GE_FONT_NAME_POSTSCRIPT):
+            bc_font=clip.GetFontDescription(value.strip(),mode)
+            if bc_font is None:continue
+            actual=clip.GetFontName(bc_font,mode)
+            if actual.casefold()!=value.strip().casefold():continue
+            font=c4d.FontData();font.SetFont(bc_font);return font
+        raise ValueError("Use an exact installed font display name or PostScript name")
     if kind=="time":
         if isinstance(value,dict) and isinstance(value.get("frame"),int):return c4d.BaseTime(value["frame"],active().GetFps())
         if number:return c4d.BaseTime(float(value))
@@ -542,7 +723,7 @@ def convert(obj,did,bc,value):
     raise ValueError(f"Value does not fit a parameter of type {kind}")
 
 def set_values(obj,values):
-    if values and is_scripted(obj):raise PermissionError("Parameters of Python-bearing entities are not editable here")
+    if values and is_scripted(obj) and not may_edit_script_entity(obj):raise PermissionError("Python-bearing parameters require explicit persistent Python permission in the panel")
     entries=[]
     for key,value in values.items():
         did,bc=find_param(obj,param_ids(key))
@@ -657,6 +838,38 @@ COPY_COMMANDS=("make_editable","current_state","connect")
 SELECTION_MODES={"points":"MODELINGCOMMANDMODE_POINTSELECTION","edges":"MODELINGCOMMANDMODE_EDGESELECTION","polygons":"MODELINGCOMMANDMODE_POLYGONSELECTION"}
 SELECTIONS={"points":"GetPointS","edges":"GetEdgeS","polygons":"GetPolygonS"}
 INSET_TOOL,BEVEL_TOOL=450000004,431000015
+def mesh_faces(raw,point_count):
+    faces=[]
+    if len(raw)>100000:raise ValueError("Too many faces")
+    for face in raw:
+        if len(face) not in (3,4) or any(isinstance(i,bool) or not isinstance(i,int) or not 0<=i<point_count for i in face):raise ValueError("Each face needs 3 or 4 valid vertex indices")
+        if len(face)==4 and face[2]==face[3]:face=face[:3]
+        if len(set(face))!=len(face):raise ValueError("Degenerate face")
+        faces.append(tuple(face if len(face)==4 else [*face,face[-1]]))
+    return faces
+
+def mesh_edge_map(polygons):
+    # Stable unique edge indices in first encounter order, and all polygon
+    # occurrences of each edge. Avoid Neighbor's manifold-only restriction.
+    edges=[];lookup={}
+    for i,f in enumerate(polygons):
+        corners=(f.a,f.b,f.c,f.d)
+        for side in range(4):
+            a,b=corners[side],corners[(side+1)%4]
+            if a==b:continue
+            key=tuple(sorted((a,b)))
+            idx=lookup.get(key)
+            if idx is None:
+                idx=len(edges);lookup[key]=idx;edges.append({"vertices":list(key),"indices":[]})
+            edges[idx]["indices"].append(i*4+side)
+    return edges
+
+def topology_safe(obj):
+    # Index-dependent tags, vertex maps, weights, UVs and selection tags
+    # would require a geometric remap; only allow invariant simple tags.
+    allowed={getattr(c4d,n,None) for n in ("Tphong","Ttexture","Tdisplay","Tcompositing","Tprotection")}
+    return all(t.GetType() in allowed for t in obj.GetTags())
+
 def model_settings(command,p):
     """Command ID, settings and the component kind the command insists on, if any."""
     bc=c4d.BaseContainer()
@@ -664,7 +877,7 @@ def model_settings(command,p):
         for key,value in values.items():bc[getattr(c4d,"MDATA_"+key)]=value
     if command=="subdivide":put(SUBDIVIDE_HYPER=bool(p.get("smooth",False)),SUBDIVIDE_SUB=p.get("levels",1));return c4d.MCOMMAND_SUBDIVIDE,bc,None
     if command=="optimize":
-        put(OPTIMIZE_TOLERANCE=float(p.get("tolerance",0.01)),OPTIMIZE_POINTS=True,OPTIMIZE_POLYGONS=True,OPTIMIZE_UNUSEDPOINTS=True);return c4d.MCOMMAND_OPTIMIZE,bc,None
+        put(OPTIMIZE_TOLERANCE=float(p.get("tolerance",0.01)),OPTIMIZE_POINTS=p.get("optimize_points",True),OPTIMIZE_POLYGONS=p.get("optimize_polygons",True),OPTIMIZE_UNUSEDPOINTS=p.get("optimize_unused_points",True));return c4d.MCOMMAND_OPTIMIZE,bc,None
     if command=="mirror":
         axis={"x":0,"y":1,"z":2}[p.get("axis","x")];normal=[0.0,0.0,0.0];normal[axis]=1.0
         put(MIRROR_POINT=c4d.Vector(*(n*p.get("offset",0.0) for n in normal)),MIRROR_VECTOR=c4d.Vector(*normal),MIRROR_DUPLICATE=True,MIRROR_WELD=True,MIRROR_TOLERANCE=float(p.get("tolerance",0.01)));return c4d.MCOMMAND_MIRROR,bc,None
@@ -675,6 +888,31 @@ def model_settings(command,p):
     if command=="bevel":
         put(BEVEL_MASTER_MODE=c4d.MDATA_BEVEL_MASTER_MODE_CHAMFER,BEVEL_OFFSET_MODE=c4d.MDATA_BEVEL_OFFSET_MODE_FIXED,BEVEL_RADIUS=float(p.get("offset",0.0)),BEVEL_SUB=p.get("levels",0),BEVEL_LIMIT=True);return BEVEL_TOOL,bc,None
     return getattr(c4d,{"triangulate":"MCOMMAND_TRIANGULATE","untriangulate":"MCOMMAND_UNTRIANGULATE","reverse_normals":"MCOMMAND_REVERSENORMALS","align_normals":"MCOMMAND_ALIGNNORMALS","split":"MCOMMAND_SPLIT","disconnect":"MCOMMAND_DISCONNECT","delete":"MCOMMAND_DELETE","melt":"MCOMMAND_MELT"}[command]),bc,None
+
+def explode_spline(doc,obj,name):
+    if not isinstance(obj,c4d.SplineObject):raise ValueError("Expected editable multi-segment spline")
+    count=obj.GetSegmentCount()
+    if count<2:raise ValueError("Spline has fewer than two segments")
+    pts=obj.GetAllPoints();matrix=obj.GetMg();offset=0;pieces=[]
+    for index in range(count):
+        segment=obj.GetSegment(index);n=segment["cnt"]
+        if n<2 or offset+n>len(pts):raise ValueError("Invalid spline segment geometry")
+        # Independent new spline geometry; preserve interpolation and tangents.
+        piece=c4d.SplineObject(n,obj.GetInterpolationType())
+        piece.SetAllPoints(pts[offset:offset+n])
+        piece[c4d.SPLINEOBJECT_CLOSED]=segment["closed"]
+        if obj.GetTangentCount()>=offset+n and piece.GetTangentCount()>=n:
+            for j in range(n):
+                tangent=obj.GetTangent(offset+j);piece.SetTangent(j,tangent["vl"],tangent["vr"])
+        piece.SetName((name or obj.GetName()+" Segment")+" "+str(index+1))
+        piece.Message(c4d.MSG_UPDATE);pieces.append(piece);offset+=n
+    if offset!=len(pts):raise ValueError("Spline segments do not cover all vertices")
+    def insert():
+        parent=obj.GetUp();pred=obj
+        for piece in pieces:
+            doc.InsertObject(piece,parent,pred);piece.SetMg(matrix);doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,piece);pred=piece
+        return {"source":handle(obj),"created":[meta(piece,parent,kind="object") for piece in pieces],"note":"Geometry and Bezier tangents only; original is untouched, tags and animation are not copied"}
+    return change(doc,None,insert)
 
 def model_copy(doc,obj,command,name):
     """Editable result as a new object. It is computed in the scene itself: an auxiliary document would drop material links."""
@@ -794,6 +1032,44 @@ def render_engine(rd):
     plugin=c4d.plugins.FindPlugin(value,c4d.PLUGINTYPE_VIDEOPOST)
     return plugin.GetName() if plugin else str(value)
 
+def renderer_capabilities(doc):
+    """Read-only registry discovery. Presence is not proof of render/licensing success."""
+    rd=doc.GetActiveRenderData()
+    active_id=int(rd[c4d.RDATA_RENDERENGINE])
+    relevant={"redshift":[], "octane":[]}
+    posts=[]
+    issues=[]
+    for kind,symbol in (("video_post","PLUGINTYPE_VIDEOPOST"),("material","PLUGINTYPE_MATERIAL"),("object","PLUGINTYPE_OBJECT"),("shader","PLUGINTYPE_SHADER")):
+        flag=getattr(c4d,symbol,None)
+        if flag is None:continue
+        try:plugins=c4d.plugins.FilterPluginList(flag,True)
+        except Exception as exc:
+            issues.append({"kind":kind,"error":type(exc).__name__})
+            continue
+        for plugin in plugins:
+            try:
+                row={"id":int(plugin.GetID()),"name":str(plugin.GetName()),"kind":kind}
+            except (TypeError,ValueError,AttributeError):continue
+            if kind=="video_post":posts.append(row)
+            for engine,items in relevant.items():
+                if engine in row["name"].casefold():items.append(row)
+    builtins=[]
+    for name in ("STANDARD","PHYSICAL","REDSHIFT","PREVIEWHARDWARE"):
+        value=getattr(c4d,"RDATA_RENDERENGINE_"+name,None)
+        if isinstance(value,int):builtins.append({"id":value,"name":name.casefold()})
+    for rows in (posts,*relevant.values()):rows.sort(key=lambda row:(row["kind"],row["name"].casefold(),row["id"]))
+    return {"active":{"id":active_id,"name":render_engine(rd)},"builtin_engine_ids":builtins,
+            "video_post_registrations":posts,
+            "renderer_registrations":{k:{"detected":bool(v),"plugins":v} for k,v in relevant.items()},
+            "issues":issues,"note":"Registration is not a license, GPU, or live render test. Only explicit safe render tests confirm availability."}
+
+def octane_renderer_id(doc):
+    """Only offer an Octane smoke render when an unambiguous renderer is registered."""
+    rows=renderer_capabilities(doc)["renderer_registrations"]["octane"]["plugins"]
+    ids={row["id"] for row in rows if row["kind"]=="video_post" and
+         re.sub(r"[^a-z0-9]","",row["name"].casefold()) in {"octanerender","octanerenderer"}}
+    return next(iter(ids)) if len(ids)==1 else None
+
 def scene_textures(doc,resolved=True):
     found=[]
     flags=c4d.ASSETDATA_FLAG_TEXTURESONLY|(0 if resolved else c4d.ASSETDATA_FLAG_DONOTRESOLVE)
@@ -804,6 +1080,50 @@ def is_relative(name):
     if not name:return False
     if name.casefold().startswith("relative:"):return True
     return "://" not in name and not Path(name).is_absolute() and not re.match(r"[A-Za-z]:[\\/]|[/\\]",name)
+
+def camera_from_handle(key):
+    if key is None:return None
+    cam=obj_only(key)
+    allowed={getattr(c4d,k,None) for k in ("Ocamera","Orscamera")}
+    if cam.GetType() not in allowed:raise ValueError("Expected a scene camera")
+    return cam
+
+def renderdata_from_handle(key):
+    if key is None:return None
+    rd=resolve(key)
+    if not isinstance(rd,c4d.documents.RenderData):raise ValueError("Expected render settings")
+    return rd
+
+def take_from_handle(doc,key):
+    td=doc.GetTakeData();node=resolve(key)
+    if not any(node==t for t,_,_ in hierarchy(td.GetMainTake())):raise ValueError("Expected a take in the active document")
+    return node
+
+def renderer_id(value):
+    if isinstance(value,str):return getattr(c4d,"RDATA_RENDERENGINE_"+value.upper())
+    if isinstance(value,int) and not isinstance(value,bool):
+        if value in {getattr(c4d,"RDATA_RENDERENGINE_"+x,None) for x in ("STANDARD","PHYSICAL","REDSHIFT","PREVIEWHARDWARE")}:return value
+        plugin=c4d.plugins.FindPlugin(value,c4d.PLUGINTYPE_VIDEOPOST)
+        if plugin is not None and plugin.GetInfo() & c4d.PLUGINFLAG_VIDEOPOST_ISRENDERER:return value
+    raise ValueError("Unknown/unavailable renderer: use a known engine name or installed renderer plugin ID")
+
+def set_renderer_id(doc,rd,pid):
+    # A renderer represented by a video post also needs that video post
+    # in the RenderData (setting the ID alone need not create it).
+    plugin=c4d.plugins.FindPlugin(pid,c4d.PLUGINTYPE_VIDEOPOST)
+    if plugin is not None and plugin.GetInfo() & c4d.PLUGINFLAG_VIDEOPOST_ISRENDERER:
+        if not any(vp.GetType()==pid for vp in siblings(rd.GetFirstVideoPost())):
+            vp=c4d.documents.BaseVideoPost(pid)
+            if vp is None:raise RuntimeError("Renderer video post could not be initialized")
+            rd.InsertVideoPost(vp);doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,vp)
+    rd[c4d.RDATA_RENDERENGINE]=pid
+
+def document_view(doc):
+    fps=doc.GetFps();rd=doc.GetActiveRenderData();td=doc.GetTakeData();bd=doc.GetActiveBaseDraw()
+    cam=bd.GetSceneCamera(doc) if bd else None
+    editor=bd.GetEditorCamera() if bd else None
+    view=cam or editor
+    return {"name":doc.GetDocumentName(),"fps":fps,"frame":doc.GetTime().GetFrame(fps),"start":doc.GetMinTime().GetFrame(fps),"end":doc.GetMaxTime().GetFrame(fps),"width":rd[c4d.RDATA_XRES],"height":rd[c4d.RDATA_YRES],"render_engine":render_engine(rd),"path":doc.GetDocumentPath(),"unsaved_changes":bool(doc.GetChanged()),"render_data":handle(rd),"active_camera":handle(cam) if cam is not None and cam.GetDocument()==doc else None,"active_take":handle(td.GetCurrentTake()) if td else None,"viewport_camera":xform(view,"global") if view else None}
 
 def scene_summary(doc):
     types=collections.Counter();meshes=[];points=polygons=hidden=objects=depth=0;used=set();lights=[];cameras=[]
@@ -886,23 +1206,247 @@ def save_copy(doc,path):
     if not c4d.documents.SaveDocument(snap,str(path),c4d.SAVEDOCUMENTFLAGS_DONTADDTORECENTLIST,c4d.FORMAT_C4DEXPORT):raise RuntimeError("Save failed")
     if not path.is_file() or path.stat().st_size==0:raise RuntimeError("Saved file not found")
     return {"path":str(path),"size":path.stat().st_size}
-def asset_search(query,limit,node=False):
+# Asset Browser: descriptions are metadata-only; never load content to search.
+# Public 2027 SDK examples/io/asset_metadata.py and asset_types.py describe
+# metadata keys, repository lookup, asset URLs, and insertion/creation APIs.
+ASSET_SUBTYPE_NAMES={"object":"Object","material":"Material","scene":"Scene",
+                     "image":"MediaImage","movie":"MediaMovie"}
+ASSET_TYPE_ALIASES={"model":"object","texture":"image"}
+
+def asset_text(value):
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFKD",str(value)).casefold()
+                   if not unicodedata.combining(c)).strip()
+
+def asset_meta_value(metadata,maxon,key,default=None):
+    try:
+        value=metadata.Get(getattr(maxon.ASSETMETADATA,key))
+        return default if value is None else value
+    except Exception:
+        return default
+
+def asset_ids(value):
+    if value is None:return []
+    if isinstance(value,str):return [value] if value else []
+    try:return [str(item) for item in value if item]
+    except TypeError:return [str(value)] if value else []
+
+def asset_kind(metadata,maxon):
+    subtype=asset_meta_value(metadata,maxon,"SubType",maxon.Id())
+    for kind,suffix in ASSET_SUBTYPE_NAMES.items():
+        expected=getattr(maxon.ASSETMETADATA,"SubType_ENUM_"+suffix,None)
+        if expected is not None and subtype==expected:return kind
+    return "file"
+
+def asset_url(desc,maxon):
+    # Logical asset:// URLs are safe to return as references. Never expose the
+    # physical repository URL (it could contain credentials or personal paths).
+    try:
+        url=str(maxon.AssetInterface.GetAssetUrl(desc,True))
+        if url.startswith("asset:///"):return url
+    except Exception:
+        pass
+    return None
+
+def asset_rank(row,query):
+    q=asset_text(query)
+    name=asset_text(row["name"]);aid=asset_text(row["asset_id"])
+    categories=asset_text(" ".join(row.get("category_path",[])+row.get("category_ids",[])))
+    keywords=asset_text(" ".join(row.get("keywords",[])+row.get("keyword_ids",[])))
+    words=q.split()
+    if not all(any(word in field for field in (name,aid,categories,keywords)) for word in words):
+        return None
+    if q and q==aid:return 10000
+    if q and q==name:return 8000
+    return (2000 if q and q in name else 0)+(1000 if q and name.startswith(q) else 0)+sum(
+        100*(word in name)+50*(word in keywords)+25*(word in categories)+10*(word in aid)
+        for word in words)
+
+def asset_search(query,limit,node=False,asset_type="all",category=None,keywords=None,semantic=False):
     import maxon
     repo=maxon.AssetInterface.GetUserPrefsRepository()
     if not repo:raise RuntimeError("Asset Browser repository unavailable")
-    query=query.strip().casefold()
-    if not query:raise ValueError("Enter a search term")
-    typ=maxon.AssetTypes.NodeTemplate() if node else maxon.AssetTypes.File()
+    query=query.strip();keywords=keywords or []
+    requested=ASSET_TYPE_ALIASES.get(asset_type,asset_type)
+    if not query and not category and not keywords and requested=="all":
+        raise ValueError("Enter a search term or narrow by category, keywords or asset_type")
     lang=maxon.Resource.GetCurrentLanguage()
-    out=[];deadline=time.monotonic()+3
+    group="node" if node else requested if requested in ("category","keyword") else "file"
+    kind_types={"node":maxon.AssetTypes.NodeTemplate,"category":maxon.AssetTypes.Category,
+                "keyword":maxon.AssetTypes.Keyword,"file":maxon.AssetTypes.File}
+    typ=kind_types[group]()
+    deadline=time.monotonic()+5
+    out=[];labels={};catpaths={};seen=set();scanned=0;matched=0;metadata_failures=0;ended=False
+    category_filter=asset_text(category or "")
+    keyword_filters=[asset_text(x) for x in keywords]
+    def named_asset(kind,aid):
+        k=(kind,aid)
+        if k not in labels:
+            label=aid;parent=""
+            try:
+                d=repo.FindLatestAsset(kind_types[kind]().GetId(),maxon.Id(aid),maxon.Id(),maxon.ASSET_FIND_MODE.LATEST)
+                if d:
+                    label=str(d.GetMetaString(maxon.OBJECT.BASE.NAME,lang,aid)) or aid
+                    parent=str(asset_meta_value(d.GetMetaData(),maxon,"Category","") or "")
+            except Exception:pass
+            labels[k]=(label[:128],parent)
+        return labels[k]
+    def category_path(category_id):
+        if category_id in catpaths:return catpaths[category_id]
+        ids=[];names=[];cid=category_id
+        while cid and cid not in ids and len(ids)<16:
+            ids.append(cid)
+            label,cid=named_asset("category",cid)
+            names.append(label)
+        result=(list(reversed(names)),list(reversed(ids)))
+        catpaths[category_id]=result
+        return result
+    def sort_key(row):return (-row["score"],asset_text(row["name"]),row["asset_id"])
     def receive(asset):
-        if len(out)>=limit or time.monotonic()>deadline:return False
-        aid=str(asset.GetId());label=str(asset.GetMetaString(maxon.OBJECT.BASE.NAME,lang,""))
-        if query in aid.casefold() or query in label.casefold():
-            out.append({"asset_id":aid,"name":label,"type":str(asset.GetTypeId()) if hasattr(asset,"GetTypeId") else ("node" if node else "file")})
+        nonlocal scanned,matched,metadata_failures,ended
+        if time.monotonic()>deadline or scanned>=50000:
+            ended=True;return False
+        scanned+=1
+        aid=str(asset.GetId())
+        if aid in seen:return True
+        seen.add(aid)
+        try:
+            md=asset.GetMetaData()
+            label=str(asset.GetMetaString(maxon.OBJECT.BASE.NAME,lang,""))[:256]
+        except Exception:
+            metadata_failures+=1;return True
+        kind=asset_kind(md,maxon) if group=="file" else group
+        if requested!="all" and kind!=requested:return True
+        cid=str(asset_meta_value(md,maxon,"Category","") or "")
+        cats,catids=category_path(cid)
+        if category_filter and not (category_filter in {asset_text(x) for x in cats+catids}
+                 or category_filter==asset_text("/".join(cats))):return True
+        keyids=list(dict.fromkeys(asset_ids(asset_meta_value(md,maxon,"Keywords"))+
+                                  asset_ids(asset_meta_value(md,maxon,"UserKeywords"))))[:64]
+        keynames=[named_asset("keyword",kid)[0] for kid in keyids]
+        if any(f not in {asset_text(x) for x in keynames+keyids} for f in keyword_filters):return True
+        row={"asset_id":aid,"name":label,"type":str(asset.GetTypeId()),"asset_type":kind,
+             "category_id":cid or None,"category_path":cats,"category_ids":catids,
+             "keywords":keynames,"keyword_ids":keyids}
+        score=asset_rank(row,query)
+        if score is None:return True
+        # Delay expensive URL and version resolution until after filtering.
+        try:row["version"]=str(asset.GetVersion())
+        except Exception:pass
+        url=asset_url(asset,maxon)
+        if url:row["url"]=url
+        row["score"]=score
+        matched+=1
+        out.append(row)
+        # Keep only top candidates while scanning a large production library.
+        if len(out)>=max(limit*2,100):
+            out.sort(key=sort_key)
+            del out[limit:]
         return True
-    repo.FindAssets(typ.GetId(),maxon.Id(),maxon.Id(),maxon.ASSET_FIND_MODE.LATEST,receive)
-    return {"assets":out,"bounded":len(out)>=limit or time.monotonic()>deadline}
+    completed=repo.FindAssets(typ.GetId(),maxon.Id(),maxon.Id(),maxon.ASSET_FIND_MODE.LATEST,receive)
+    out.sort(key=sort_key)
+    truncated=ended or completed is False
+    result={"assets":out[:limit],"ranking":"lexical_all_words","semantic_requested":bool(semantic),
+            "scanned":scanned,"matched":matched,"metadata_failures":metadata_failures,"search_complete":not truncated and not metadata_failures,
+            "bounded":truncated or bool(metadata_failures) or matched>limit}
+    if semantic:result["note"]="Semantic search is not exposed by the supported public Python SDK; lexical metadata ranking was used."
+    return result
+
+def scene_assets_snapshot(doc):
+    return ([o for o,_,_ in hierarchy(doc.GetFirstObject())],
+            list(siblings(doc.GetFirstMaterial())))
+
+def insert_scene_asset(doc,p):
+    global LAST_UNDO
+    if p.get("trusted") is not True:raise ValueError("Only trusted user-approved assets")
+    import maxon
+    repo=maxon.AssetInterface.GetUserPrefsRepository()
+    if not repo:raise RuntimeError("Asset Browser repository unavailable")
+    aid=maxon.Id(p["asset_id"])
+    desc=repo.FindLatestAsset(maxon.AssetTypes.File(),aid,maxon.Id(),maxon.ASSET_FIND_MODE.LATEST)
+    if not desc:raise ValueError("Asset not found")
+    kind=asset_kind(desc.GetMetaData(),maxon)
+    if kind not in ("object","material"):raise ValueError("Only object and material assets are accepted")
+    before_o,before_m=scene_assets_snapshot(doc)
+    # Native asset loading owns its own undo; avoid nesting a bridge undo.
+    LAST_UNDO=None
+    if not maxon.AssetManagerInterface.LoadAssets(repo,[(aid,"")]):
+        raise RuntimeError("Asset insertion failed; inspect the document before retrying")
+    if active()!=doc:raise RuntimeError("Asset loading changed the active document; inspect before retrying")
+    after_o,after_m=scene_assets_snapshot(doc)
+    # Unique IDs can change during imports. Compare C4D object references,
+    # using stable identity buckets to avoid quadratic scans on large scenes.
+    def added(before,after):
+        keys={};names={}
+        for o in before:
+            keys.setdefault(unique_key(o),[]).append(o)
+            names.setdefault((o.GetType(),o.GetName()),[]).append(o)
+        return [o for o in after if not any(o==old for old in
+                keys.get(unique_key(o),[])+names.get((o.GetType(),o.GetName()),[]))]
+    objects=added(before_o,after_o);materials=added(before_m,after_m)
+    c4d.EventAdd()
+    return {"inserted":str(aid),"asset_type":kind,"objects_count":len(objects),"materials_count":len(materials),
+            "objects":[meta(o,o.GetUp(),kind="object") for o in objects[:200]],
+            "tags":[meta(t,o,kind="tag") for o in objects[:200] for t in o.GetTags()][:200],
+            "materials":[meta(m,kind="material") for m in materials[:200]],
+            "truncated":len(objects)>200 or len(materials)>200 or sum(len(o.GetTags()) for o in objects)>200,
+            "undo":"native_asset_browser"}
+
+def publish_scene_asset(doc,p):
+    if p.get("confirm") is not True or p.get("user_created") is not True:
+        raise PermissionError("Explicit user approval and user-created content are required")
+    name=p["name"].strip()
+    if not name:raise ValueError("Asset name must not be empty")
+    item=resolve(p["id"])
+    if isinstance(item,c4d.BaseObject):
+        kind="object"
+        # The publisher is not an alternate route to creating executable assets.
+        descendants=[item]+[o for o,_,_ in hierarchy(item.GetDown())]
+        if any(is_scripted(o) or any(is_scripted(t) for t in o.GetTags()) for o in descendants):
+            raise PermissionError("Python-bearing content is not published by this tool")
+    elif isinstance(item,c4d.BaseMaterial):
+        kind="material"
+        if is_scripted(item):raise PermissionError("Python-bearing content is not published by this tool")
+    else:raise ValueError("Expected a scene object or material handle")
+    import maxon
+    # This repository is the local user preferences folder (documented SDK).
+    # Do not allow a caller-provided remote/shared repository or existing ID.
+    repo=maxon.AssetInterface.GetUserPrefsRepository()
+    if not repo or not repo.IsWritable():raise RuntimeError("Local user-preferences repository unavailable or read-only")
+    category=maxon.Id(p.get("category_id","net.maxon.assetcategory.uncategorized"))
+    if "category_id" in p and not repo.FindLatestAsset(maxon.AssetTypes.Category().GetId(),category,maxon.Id(),maxon.ASSET_FIND_MODE.LATEST):
+        raise ValueError("Unknown category id")
+    # A caller-supplied boolean is not owner consent to a non-undoable
+    # library write. Require the person at Cinema 4D to approve the exact
+    # source and destination, with no approval saved for later requests.
+    def display(value):return "".join(c if c.isprintable() else " " for c in str(value))
+    message=("Moosh MCP: save a new private "+kind+" asset?\n"
+             "Source: "+display(item.GetName())+"\n"
+             "Asset name: "+display(name)+"\n"
+             "Category: "+display(category)+"\n"
+             "Destination: local user-preferences Asset Browser repository. "
+             "Connected dependencies may be stored. This cannot be undone with Scene Undo.")
+    if not c4d.gui.QuestionDialog(message):raise PermissionError("Owner declined local asset publication")
+    if active()!=doc or item.GetDocument()!=doc:raise RuntimeError("Scene changed during approval; nothing was published")
+    uid=maxon.AssetInterface.MakeUuid("moosh_"+kind,False)
+    store=maxon.StoreAssetStruct(category,repo,repo)
+    metadata=maxon.AssetMetaData()
+    # False means do not copy asset dependencies which already exist outside
+    # this repository. The scene object/material itself and connected content
+    # are stored through the documented Cinema 4D convenience API.
+    if kind=="object":
+        desc=maxon.AssetCreationInterface.CreateObjectAsset(item,doc,store,uid,name,"1.0",metadata,False)
+    else:
+        desc=maxon.AssetCreationInterface.CreateMaterialAsset(doc,item,store,uid,name,"1.0",metadata,False)
+    if not desc:raise RuntimeError("Asset creation returned no description; inspect the library before retrying")
+    found=repo.FindLatestAsset(maxon.AssetTypes.File().GetId(),desc.GetId(),maxon.Id(),maxon.ASSET_FIND_MODE.LATEST)
+    if not found:raise RuntimeError("Asset created but not visible in repository; inspect before retrying")
+    result={"published":True,"asset_id":str(desc.GetId()),"name":name,"asset_type":kind,
+            "repository":"user_preferences_local","category_id":str(category),"undoable":False}
+    url=asset_url(found,maxon)
+    if url:result["url"]=url
+    return result
+
 def render_queue():
     b=c4d.documents.GetBatchRender()
     if b is None:raise RuntimeError("Render Queue not available")
@@ -951,11 +1495,30 @@ PREVIEW_MODES=("render_preview_image","capture_viewport")
 def queue_position(b,snapshot):
     return next((i for i in range(b.GetElementCount()) if os.path.realpath(b.GetElement(i))==os.path.realpath(snapshot)),None)
 
+def maybe_show_picture_viewer(jid):
+    j=RENDER_JOBS[jid]
+    if j.get("picture_viewer")!="pending":return
+    if j["state"] not in RENDER_FINAL:return
+    if j["state"]!="finished" or not j["files"]:
+        j["picture_viewer"]="not_shown";return
+    # Do not open a Picture Viewer window while another render is running.
+    if render_queue().IsRendering() or any(v for v in render_running_flags().values()):return
+    if not WRITE:
+        j["picture_viewer"]="permission_revoked";return
+    j["picture_viewer"]="failed"
+    try:
+        bmp=c4d.bitmaps.BaseBitmap()
+        if bmp.InitWith(j["files"][-1])[0]!=c4d.IMAGERESULT_OK:raise RuntimeError("Could not open rendered image")
+        c4d.bitmaps.ShowBitmap(bmp,Path(j["files"][-1]).name)
+        j["picture_viewer"]="shown"
+    except Exception as exc:j["picture_viewer_error"]=str(exc)[:200]
+
 def refresh_render(jid):
     """Update a job from the queue. A final state is kept: it is never re-read or lost."""
     j=RENDER_JOBS[jid]
     if j["state"] in RENDER_FINAL:
         if j["temporary"] and not j["released"]:release_render(jid)
+        maybe_show_picture_viewer(jid)
         return
     states={getattr(c4d,k):k[3:].casefold() for k in ("RM_PROGRESS","RM_PROGRESS_WITH_WARNING","RM_FINISHED","RM_STOPPED","RM_ERROR","RM_ERROR2","RM_PAUSED","RM_QUEUE","RM_NONE") if hasattr(c4d,k)}
     b=render_queue();pos=queue_position(b,j["snapshot"])
@@ -970,6 +1533,7 @@ def refresh_render(jid):
     j["state"]=state
     if state in ("error","error2"):j["message"]="Cinema 4D reported a render error"+("; missing textures are likely" if b.GetTextureError() else "")
     if state in RENDER_FINAL and j["temporary"]:release_render(jid)
+    if state in RENDER_FINAL:maybe_show_picture_viewer(jid)
 
 def release_render(jid):
     """Take a finished bridge job out of the queue and delete its temporary snapshot."""
@@ -996,15 +1560,188 @@ def render_view(jid):
     if j["format"]=="mp4" and done:done=total
     out={k:j[k] for k in ("mode","directory","state","files","message","engine","format")}
     if j["passes"]:out["pass_files"]=j["pass_files"]
+    if "picture_viewer" in j:out["picture_viewer"]=j["picture_viewer"]
+    if "picture_viewer_error" in j:out["picture_viewer_error"]=j["picture_viewer_error"]
+    if "viewport" in j:out["viewport"]=j["viewport"]
     out.update(job_id=jid,frames_done=done,frames_total=total,progress=1.0 if j["state"]=="finished" else round(min(done/total,1.0),3),elapsed_seconds=round(end-j["started"],1))
     if done and done<total and j["state"] not in RENDER_FINAL:out["eta_seconds"]=round((end-j["started"])/done*(total-done),1)
     return out
 
-def queue_status(job_id=None):
+# Public SDK exposes the Render Queue entries, not the Picture Viewer history.
+# https://developers.maxon.net/docs/py/2027_0_0/modules/c4d.documents/BatchRender/index.html
+def render_running_flags():
+    def query(*names):
+        for name in names:
+            flag=getattr(c4d,name,None)
+            if flag is not None:
+                try:return bool(c4d.CheckIsRunning(flag))
+                except Exception:pass
+        return None
+    return {"editor":query("CHECKISRUNNING_EDITORRENDERING","CHECKISRUNNING_INTERNALRENDERING"),
+            "external":query("CHECKISRUNNING_EXTERNALRENDERING")}
+
+def queue_state(b,i):
+    states={getattr(c4d,k):k[3:].casefold() for k in ("RM_PROGRESS","RM_PROGRESS_WITH_WARNING","RM_FINISHED","RM_STOPPED","RM_ERROR","RM_ERROR2","RM_PAUSED","RM_QUEUE","RM_NONE") if hasattr(c4d,k)}
+    return states.get(b.GetElementStatus(i),"unknown")
+
+def observe_sequence(prefix,extension,frame_range,naming,limit=20000,seconds=0.5):
+    """Inspect ONLY the configured file prefix. Existing files may predate this render.
+    Exact frame numbers and nonzero sizes are observed, not proof of complete writes."""
+    path=Path(prefix);folder=path.parent
+    if path.suffix.casefold()==extension:path=path.with_suffix("")
+    name=path.name
+    if not name or not path.is_absolute() or not folder.is_dir():
+        return {"available":False,"reason":"Output directory is unavailable"}
+    start,end,step=frame_range
+    # The numbered formats documented by RDATA_NAMEFORMAT: 0/3 are Name0000.ext,
+    # 1/4 Name0000, 2/5 Name.0000 without extension, and 6 Name.0000.ext.
+    separator="." if naming in (2,5,6) else ""
+    digits=3 if naming in (3,4,5) else 4
+    suffix="" if naming in (1,2,4,5) else extension
+    if naming is None:
+        return {"available":False,"reason":"Filename convention is not known"}
+    rx=re.compile(r"^"+re.escape(name+separator)+r"(-?\d{"+str(digits)+r",})"+re.escape(suffix)+r"$",re.IGNORECASE)
+    single=re.compile(r"^"+re.escape(name)+r"(?:"+re.escape(extension)+r")?$",re.IGNORECASE)
+    observed={};truncated=False;deadline=time.monotonic()+seconds
+    try:
+        with os.scandir(folder) as entries:
+            for count,entry in enumerate(entries):
+                if count>=limit or time.monotonic()>deadline:truncated=True;break
+                m=rx.fullmatch(entry.name)
+                if m:
+                    frame=int(m.group(1))
+                    if not start<=frame<=end or (frame-start)%step:continue
+                elif start==end and single.fullmatch(entry.name):frame=start
+                else:continue
+                try:
+                    stat=entry.stat(follow_symlinks=False)
+                    if not entry.is_file(follow_symlinks=False) or stat.st_size<=0:continue
+                except OSError:continue
+                item={"frame":frame,"file":entry.path,"bytes":stat.st_size,"modified_epoch":stat.st_mtime}
+                if frame not in observed or stat.st_mtime>observed[frame]["modified_epoch"]:observed[frame]=item
+    except OSError:
+        return {"available":False,"reason":"Cannot read the output directory"}
+    total=1+(end-start)//step
+    latest=sorted(observed.values(),key=lambda x:x["modified_epoch"],reverse=True)[:10]
+    return {"available":True,"expected_frames":total,"nonempty_matching_frames":len(observed),
+            "matching_fraction":round(len(observed)/total,4),"scan_truncated":truncated,
+            "latest_files":latest,"highest_matching_frame":max(observed) if observed else None,
+            "confidence":"disk_observation_only: matching files may be old or still being written"}
+
+def read_render_output(doc,rd,project_folder,token_context=None):
+    """Read settings; do not evaluate the scene, run render tokens or change render data."""
+    def get(symbol,default=None):
+        key=getattr(c4d,symbol,None)
+        if key is None:return default
+        try:return rd[key]
+        except Exception:return default
+    fps=doc.GetFps()
+    if not fps or fps<=0:return {"available":False,"reason":"Frame rate is unavailable"}
+    mode=get("RDATA_FRAMESEQUENCE")
+    start=end=None
+    if mode==getattr(c4d,"RDATA_FRAMESEQUENCE_CURRENTFRAME",None):start=end=doc.GetTime().GetFrame(fps)
+    elif mode==getattr(c4d,"RDATA_FRAMESEQUENCE_ALLFRAMES",None):
+        start,end=doc.GetMinTime().GetFrame(fps),doc.GetMaxTime().GetFrame(fps)
+    elif mode==getattr(c4d,"RDATA_FRAMESEQUENCE_PREVIEWRANGE",None):
+        start,end=doc.GetLoopMinTime().GetFrame(fps),doc.GetLoopMaxTime().GetFrame(fps)
+    elif mode==getattr(c4d,"RDATA_FRAMESEQUENCE_MANUAL",None):
+        start,end=get("RDATA_FRAMEFROM").GetFrame(fps),get("RDATA_FRAMETO").GetFrame(fps)
+    step=max(1,int(get("RDATA_FRAMESTEP",1) or 1))
+    raw=str(get("RDATA_PATH","") or "")
+    fmt=get("RDATA_FORMAT")
+    extension=next((v[1] for k,v in FORMATS.items() if k!="mp4" and fmt==getattr(c4d,v[0],None)),None)
+    data={"settings":rd.GetName(),"frame_range":[start,end,step],"fps":fps,"output_path_setting":raw,
+          "save_enabled":bool(get("RDATA_SAVEIMAGE")),"renderer":render_engine(rd)}
+    def unsupported(reason):return {**data,"available":False,"reason":reason}
+    if not data["save_enabled"]:return unsupported("Image saving is disabled; the Picture Viewer may keep images in memory")
+    if not raw or "://" in raw:return unsupported("Output is a URL or has no concrete filename; no folders scanned")
+    # Resolve only documented static tokens, with no calls to registered token hooks
+    # (user-supplied tokens may execute arbitrary Python). Names with separators are ambiguous.
+    known={"rs":rd.GetName(),**(token_context or {})}
+    def static_token(m):
+        value=known.get(m.group(1))
+        return value if isinstance(value,str) and value and value not in (".","..") and not re.search(r'[/\\:$]',value) else m.group(0)
+    resolved=re.sub(r"\$([a-zA-Z_][a-zA-Z_0-9]*)",static_token,raw)
+    if "$" in resolved:return unsupported("Output has unresolved tokens; dynamic or custom token hooks are never executed")
+    if start is None or end is None or end<start:return unsupported("Frame range is unsupported or unavailable")
+    if not extension:return unsupported("Output is a movie or unsupported image format; frame counting is unavailable")
+    # Never guess a relative output directory of an unsaved project, or a foreign OS path.
+    path=Path(resolved)
+    if not path.is_absolute():
+        if not project_folder or not is_relative(raw):return unsupported("Relative output has no known project directory")
+        path=Path(project_folder)/path
+    if path.is_dir():return unsupported("Output names a directory rather than a specific filename prefix")
+    naming=get("RDATA_NAMEFORMAT")
+    nameformat=next((i for i in range(7) if naming==getattr(c4d,"RDATA_NAMEFORMAT_"+str(i),None)),None)
+    if naming is None:nameformat=None
+    return {**data,"observed_prefix":str(path),**observe_sequence(path,extension,(start,end,step),nameformat)}
+
+def queue_output_observation(row):
+    """Explicit inspection of a user-added queue scene. Load render settings ONLY,
+    never objects/materials, and never insert the temporary document into the editor."""
+    scene=row["scene_path"]
+    if not Path(scene).is_absolute() or Path(scene).suffix.casefold()!=".c4d" or not Path(scene).is_file():
+        return {"available":False,"reason":"Queue scene file is unavailable"}
+    if not hasattr(c4d,"SCENEFILTER_ONLY_RENDERDATA"):
+        return {"available":False,"reason":"This SDK cannot load render settings without loading scene objects"}
+    # Do not load missing/non-active plugins or xrefs, and do not permit dialogs.
+    flags=c4d.SCENEFILTER_ONLY_RENDERDATA|getattr(c4d,"SCENEFILTER_IGNOREXREFS",0)|getattr(c4d,"SCENEFILTER_IGNOREMISSINGPLUGINSINNONACTIVERENDERDATA",0)
+    loaded=c4d.documents.LoadDocument(scene,flags,None)
+    if loaded is None:return {"available":False,"reason":"Could not load only the render settings"}
+    selected=row.get("render_settings")
+    rd=loaded.GetActiveRenderData()
+    if selected and (rd is None or rd.GetName()!=selected):
+        rd=next((x for x in siblings(loaded.GetFirstRenderData()) if x.GetName()==selected),None)
+    if rd is None:return {"available":False,"reason":"Selected render settings no longer exist"}
+    context={"prj":Path(scene).stem,"take":row.get("take"),"camera":row.get("camera")}
+    return {**read_render_output(loaded,rd,str(Path(scene).parent),context),
+            "settings_source":"saved_scene_render_data; queue output overrides, active take and running snapshot may differ"}
+
+def queue_status(job_id=None,inspect_outputs=False,offset=0,limit=50):
     if job_id and job_id not in RENDER_JOBS:raise ValueError("Unknown bridge-owned job")
     b=render_queue();wanted=[job_id] if job_id else list(RENDER_JOBS)
     for jid in wanted:refresh_render(jid)
-    return {"queue_running":b.IsRendering(),"queue_entries":b.GetElementCount(),"jobs":[render_view(jid) for jid in wanted]}
+    count=b.GetElementCount();rows=[];running=b.IsRendering()
+    if not job_id:
+        owners={os.path.realpath(j["snapshot"]):jid for jid,j in RENDER_JOBS.items() if not j["released"]}
+        # Saved-settings reads can be expensive; inspect at most five entries per request.
+        page_size=min(limit,5) if inspect_outputs else limit
+        for i in range(offset,min(offset+page_size,count)):
+            try:
+                scene=b.GetElement(i);owner=owners.get(os.path.realpath(scene))
+                row={"index":i,"scene_path":scene,"state":queue_state(b,i),"bridge_owned":bool(owner),"job_id":owner}
+                for key,method in (("enabled","GetEnableElement"),("take","GetActiveTakeName"),("render_settings","GetActiveRenderSettingsName"),("camera","GetActiveCameraName")):
+                    try:
+                        fn=getattr(b,method)
+                        row[key]=fn(i,False) if key=="camera" else fn(i)
+                    except (AttributeError,TypeError,IndexError,RuntimeError):row[key]=None
+                if inspect_outputs and not owner:
+                    try:row["output_observation"]=queue_output_observation(row)
+                    except Exception as exc:row["output_observation"]={"available":False,"reason":f"{type(exc).__name__}: could not inspect render settings"}
+                rows.append(row)
+            except (IndexError,RuntimeError):break   # Queue can change while rendering; next poll retries.
+    flags=render_running_flags()
+    result={"queue_running":running,"queue_entries":count,"jobs":[render_view(jid) for jid in wanted],
+            "queue_jobs":rows,"next_queue_offset":offset+len(rows) if not job_id and offset+len(rows)<count and rows else None,**flags}
+    if not job_id:
+        result["manual_render"]={"external_rendering":flags["external"],"editor_rendering":flags["editor"],
+                                 "picture_viewer_progress":None,"note":"The public Python SDK does not expose Picture Viewer history or its exact frame progress."}
+        # The running renderer may belong to a different document; this is only an explicit candidate.
+        if inspect_outputs and flags["external"] and not running:
+            try:
+                d=active();context={"prj":Path(d.GetDocumentName()).stem}
+                try:context["take"]=d.GetTakeData().GetCurrentTake().GetName()
+                except Exception:pass
+                try:
+                    bd=d.GetRenderBaseDraw();camera=bd.GetSceneCamera(d)
+                    if camera is None:camera=bd.GetEditorCamera()
+                    if camera is not None:context["camera"]=camera.GetName()
+                except Exception:pass
+                result["manual_render"]["active_document_candidate"]={"document":d.GetDocumentName(),
+                    **read_render_output(d,d.GetActiveRenderData(),d.GetDocumentPath(),context),
+                    "settings_source":"active document only; not guaranteed to be the running Picture Viewer document"}
+            except Exception as exc:result["manual_render"]["active_document_candidate"]={"available":False,"reason":type(exc).__name__}
+    return result
 
 def preview_root():
     ensure_state_dir()
@@ -1017,9 +1754,43 @@ def preview_root():
     for view in sorted(root.glob("view-*.png"),key=lambda f:f.stat().st_mtime,reverse=True)[20:]:view.unlink(missing_ok=True)
     return root
 
+def viewport_context(doc):
+    """Describe the actual active editor view, without touching it or copying desktop pixels."""
+    out={"kind":"hardware_render_approximation","has_editor_overlays":False,
+         "reason":"The public Python SDK does not expose editor frame-buffer pixels"}
+    try:
+        bd=doc.GetActiveBaseDraw();cam=bd.GetSceneCamera(doc)
+        if cam is None:cam=bd.GetEditorCamera()
+        out.update(editor_view=bd.GetName(),editor_camera=cam.GetName() if cam else None,
+                   editor_frame=bd.GetFrame(),safe_frame=bd.GetSafeFrame(),projection=bd.GetProjection(),
+                   editor_camera_matrix=json_value(bd.GetMg()))
+    except Exception:out["editor_context_unavailable"]=True
+    return out
+
+def set_snapshot_editor_camera(source,snapshot):
+    """Approximate the active view on a detached render snapshot. Never alter live camera or view.
+    A standard camera clone with no animated branches retains projection/lens settings."""
+    bd=source.GetActiveBaseDraw()
+    camera=bd.GetSceneCamera(source)
+    if camera is None:camera=bd.GetEditorCamera()
+    if camera is None or camera.GetType()!=c4d.Ocamera:
+        raise ValueError("Editor-view approximation requires a standard Cinema 4D camera; use view=render instead")
+    render_view=snapshot.GetRenderBaseDraw()
+    if render_view is None:raise RuntimeError("Snapshot has no render view")
+    copy=camera.GetClone(c4d.COPYFLAGS_NO_BRANCHES)
+    if copy is None:raise RuntimeError("Editor camera clone failed")
+    # Camera child objects are not needed; keep only the cloned camera.
+    for child in list(siblings(copy.GetDown())):child.Remove()
+    snapshot.InsertObject(copy);copy.SetName("Moosh MCP editor view (snapshot only)")
+    copy.SetMg(bd.GetMg());copy[c4d.CAMERA_PROJECTION]=bd.GetProjection()
+    render_view.SetSceneCamera(copy,False)
+    if render_view.GetSceneCamera(snapshot)!=copy:raise RuntimeError("Snapshot refused editor camera")
+    return bd.GetFrame()
+
 def begin_render(doc,p,mode):
     b=render_queue()
-    if b.IsRendering():raise RuntimeError("A render is already running. No existing jobs were changed.")
+    if b.IsRendering() or any(v for v in render_running_flags().values()):
+        raise RuntimeError("A render is already running. No existing jobs were changed.")
     for jid,j in RENDER_JOBS.items():   # our own finished entries may be cleared; anyone else's may not
         if not j["released"]:
             refresh_render(jid)
@@ -1034,8 +1805,18 @@ def begin_render(doc,p,mode):
     else:raise ValueError("directory is required")
     kind=p.get("format","png");depth=p.get("bit_depth")
     if depth is not None and depth not in FORMATS[kind][2]:raise ValueError(f"{kind} supports bit_depth "+", ".join(map(str,FORMATS[kind][2])))
+    viewport=viewport_context(doc) if mode=="capture_viewport" else None
+    editor_size=None
     snap=doc.GetClone()
     if snap is None:raise RuntimeError("Snapshot clone failed")
+    if viewport is not None:
+        viewport["requested_view"]=p.get("view","render")
+        if viewport["requested_view"]=="editor":
+            if "frame" in p and p["frame"]!=doc.GetTime().GetFrame(doc.GetFps()):
+                raise ValueError("Editor framing is only available at the current editor frame")
+            rect=set_snapshot_editor_camera(doc,snap)
+            editor_size=(max(1,rect["cr"]-rect["cl"]+1),max(1,rect["cb"]-rect["ct"]+1))
+            viewport["snapshot_editor_camera"]=True
     rd=snap.GetActiveRenderData();fps=snap.GetFps();frame=p.get("frame",snap.GetTime().GetFrame(fps));frames=1
     if mode=="start_queued_render":
         start,end=p["start"],p["end"]
@@ -1049,7 +1830,7 @@ def begin_render(doc,p,mode):
     if preview:
         engine="PREVIEWHARDWARE" if mode=="capture_viewport" else {"scene":None,"standard":"STANDARD","redshift":"REDSHIFT"}[p.get("engine","scene")]
         if engine:rd[c4d.RDATA_RENDERENGINE]=getattr(c4d,"RDATA_RENDERENGINE_"+engine)
-        w,h=max(1,rd[c4d.RDATA_XRES]),max(1,rd[c4d.RDATA_YRES])
+        w,h=editor_size or (max(1,rd[c4d.RDATA_XRES]),max(1,rd[c4d.RDATA_YRES]))
         if "width" not in p and "height" not in p:scale=min(1.0,768/max(w,h));w,h=w*scale,h*scale   # keep the scene's framing
         else:w,h=p.get("width",p.get("height",0)*w/h),p.get("height",p.get("width",0)*h/w)
         rd[c4d.RDATA_XRES]=max(16,min(int(round(w)),1024));rd[c4d.RDATA_YRES]=max(16,min(int(round(h)),1024))
@@ -1080,6 +1861,8 @@ def begin_render(doc,p,mode):
         raise
     RENDER_JOBS[jid]={"snapshot":str(scene),"directory":str(folder),"mode":mode,"state":"submitted","files":[],"pass_files":[],"passes":bool(p.get("passes")),"format":kind,"message":"","engine":render_engine(rd),
                       "frames":frames,"started":time.monotonic(),"finished":None,"temporary":temporary,"released":False}
+    if p.get("to_picture_viewer"):RENDER_JOBS[jid]["picture_viewer"]="pending"
+    if viewport is not None:RENDER_JOBS[jid]["viewport"]=viewport
     b.SetUseNet(0,False);b.EnableElement(0,True);b.SetRendering(c4d.BR_START)
     return render_view(jid)
 
@@ -1150,7 +1933,7 @@ def graph_value(v):
         if all(hasattr(v,f) for f in fields):return [graph_value(float(getattr(v,f))) for f in fields]
     text=str(v)
     return None if text in ("None","scheme://") else text[:300]
-def graph_detail(graph,limit=50,offset=0,query=""):
+def graph_detail(graph,limit=50,offset=0,query="",all_ports=False):
     """Nodes with their port values and incoming wires."""
     import maxon
     nodes=graph_nodes(graph);query=query.casefold();out=[]
@@ -1158,22 +1941,26 @@ def graph_detail(graph,limit=50,offset=0,query=""):
         inputs=n.GetInputs();ports=[]
         for port in inputs.GetInnerNodes(maxon.NODE_KIND.ALL_MASK,False):
             name=port_name(port,inputs);wires=[]
-            if query and query not in name.casefold():continue
+            label=graph_label(port)
+            if query and query not in (name+" "+label+" "+graph_label(n)).casefold():continue
             for src,_ in port.GetConnections(maxon.PORT_DIR.INPUT):
                 owner=src.GetAncestor(maxon.NODE_KIND.NODE)
-                wires.append({"node":str(owner.GetPath()),"port":str(src.GetId())})
+                wires.append({"node":str(owner.GetPath()),"port":port_name(src,owner.GetOutputs())})
             try:value=graph_value(port.GetPortValue())
             except Exception:value=None
-            if value is None and not wires:continue
-            entry={"port":name}
+            if value is None and not wires and not all_ports:continue
+            entry={"port":name,"label":label}
             if value is not None:entry["value"]=value
             if wires:entry["from"]=wires
             ports.append(entry)
-        out.append({"path":str(n.GetPath()),"id":str(n.GetId()),"asset_id":str(n.GetValue("net.maxon.node.attribute.assetid")[0]),"inputs":ports,"outputs":[str(x.GetId()) for x in n.GetOutputs().GetChildren()]})
+        out.append({"path":str(n.GetPath()),"id":str(n.GetId()),"asset_id":graph_asset_id(n),"label":graph_label(n),"inputs":ports,"outputs":[str(x.GetId()) for x in n.GetOutputs().GetChildren()]})
     return {"nodes":out,"total_nodes":len(nodes),"next_offset":offset+limit if offset+limit<len(nodes) else None}
 def set_port(port,value):
     import maxon
-    if isinstance(value,list):v=vector(value);value=maxon.Color(v.x,v.y,v.z)
+    if isinstance(value,list):
+        v=vector(value);old=port.GetPortValue()
+        vector_type=getattr(maxon,"Vector",None)
+        value=maxon.Vector(v.x,v.y,v.z) if isinstance(vector_type,type) and isinstance(old,vector_type) else maxon.Color(v.x,v.y,v.z)
     elif isinstance(value,str):
         # Text is accepted for texture paths only; other string ports can hold code (OSL).
         if not isinstance(port.GetPortValue(),maxon.Url) and str(port.GetId())!="path":raise ValueError("Text is only accepted on texture path ports")
@@ -1190,6 +1977,473 @@ def graph_transaction(graph,fn):
         txn.Commit()
     c4d.EventAdd()
     return result
+def graph_label(node):
+    import maxon
+    for attr in (getattr(getattr(getattr(maxon,"NODE",None),"BASE",None),"NAME",None),getattr(maxon,"EffectiveName",None)):
+        if attr is not None:
+            try:
+                text=node.GetValue(attr)
+                if text is not None and str(text).strip():return str(text)[:250]
+            except Exception:pass
+    return str(node.GetId())
+
+def graph_asset_id(node):
+    return str(node.GetValue("net.maxon.node.attribute.assetid")[0])
+
+def graph_alias(node):
+    # Asset identifiers are sometimes represented as a (name, version) tuple.
+    return graph_asset_id(node).split(",")[0].strip("(' \"").split(".")[-1]
+
+def graph_inputs(node):
+    import maxon
+    root=node.GetInputs()
+    return [(port_name(port,root),port) for port in root.GetInnerNodes(maxon.NODE_KIND.PORT_MASK,False)]
+
+def graph_space_for(mat,requested=None,engine=None):
+    if not isinstance(mat,c4d.BaseMaterial):raise ValueError("Expected material")
+    known=node_spaces(mat)
+    space=requested or (next((s for s,key in SPACES.items() if key==engine),None) if engine else None)
+    if space is None:
+        if len(known)!=1:raise ValueError("Select an explicit material node space: "+", ".join(known))
+        space=known[0]
+    if space not in known:raise ValueError("Material has no graph in selected node space")
+    if engine and SPACES.get(space)!=engine:raise ValueError("Engine and node space disagree")
+    return space
+
+def graph_disconnect_input(port):
+    import maxon
+    port.RemoveConnections(maxon.PORT_DIR.INPUT,maxon.Wires.All())
+
+def graph_port_not_script(port):
+    import maxon
+    owner=port.GetAncestor(maxon.NODE_KIND.NODE)
+    aid=graph_asset_id(owner).casefold()
+    if any(x in aid for x in ("osl","python","script","code")):
+        raise PermissionError("Script-capable graph nodes cannot be edited by typed tools")
+
+def graph_write_input(port,value,replace=False):
+    import maxon
+    graph_port_not_script(port)
+    if list(port.GetConnections(maxon.PORT_DIR.INPUT)):
+        if not replace:raise ValueError("Input is connected; use an explicit disconnection or replacement")
+        graph_disconnect_input(port)
+    set_port(port,value)
+    return graph_value(port.GetPortValue())
+
+def graph_connect(source,target,replace=False):
+    import maxon
+    graph_port_not_script(source);graph_port_not_script(target)
+    current=[src for src,_ in target.GetConnections(maxon.PORT_DIR.INPUT)]
+    if len(current)==1 and current[0]==source:return
+    if current and not replace:raise ValueError("Input is already connected; set replace_connections=true or disconnect it first")
+    if current:graph_disconnect_input(target)
+    source.Connect(target)
+
+def graph_selectors(graph):
+    nodes=graph_nodes(graph)
+    out={str(n.GetPath()):n for n in nodes}
+    for getter in (lambda n:str(n.GetId()),graph_alias):
+        names=[getter(n) for n in nodes]
+        for n,key in zip(nodes,names):
+            if names.count(key)==1 and key not in out:out[key]=n
+    return out
+
+def apply_material_graph(doc,p):
+    import maxon
+    if "id" in p:
+        if "name" in p:raise ValueError("Do not provide name when editing an existing material")
+        mat=resolve(p["id"]);space=graph_space_for(mat,p.get("space"),p.get("engine"));graph=material_graph(mat,space);new=False
+    else:
+        engine=p.get("engine")
+        if engine not in ("standard","redshift") or not p.get("name"):raise ValueError("New material requires a name and engine")
+        space=next(s for s,k in SPACES.items() if k==engine)
+        if "space" in p and p["space"]!=space:raise ValueError("Engine and node space disagree")
+        mat=c4d.BaseMaterial(c4d.Mmaterial);mat.SetName(p["name"][:128])
+        graph=mat.GetNodeMaterialReference().CreateDefaultGraph(maxon.Id(space))
+        if graph.IsNullValue():raise RuntimeError("Graph creation failed")
+        new=True
+    engine=SPACES.get(space)
+    prefixes={"standard":("net.maxon.pattern.node.",),"redshift":("com.redshift3d.redshift4c4d.nodes.core.",)}.get(engine,())
+    configs=p.get("nodes",[]);keys=[n["key"] for n in configs]
+    if len(keys)!=len(set(keys)) or any(not k for k in keys):raise ValueError("Duplicate or empty node alias")
+    if any(not n["asset_id"].startswith(prefixes) or any(x in n["asset_id"].casefold() for x in ("osl","python","script","code")) for n in configs):
+        raise PermissionError("Node creation permits known built-in non-script node families only")
+    if p.get("remove_nodes") and not p.get("confirm_remove"):raise ValueError("confirm_remove=true is required to remove graph nodes")
+    def modify():
+        nodes=graph_selectors(graph)
+        def pick(key):
+            n=nodes.get(key)
+            if n is None or not n.IsValid():raise ValueError("Unknown or removed graph node "+key)
+            return n
+        removed=[]
+        for key in p.get("remove_nodes",[]):
+            n=pick(key)
+            removed.append(str(n.GetPath()));n.Remove()
+        for cfg in configs:
+            if cfg["key"] in nodes:raise ValueError("New node alias collides with an existing node selector: "+cfg["key"])
+            nodes[cfg["key"]]=graph.AddChild(maxon.Id(),maxon.Id(cfg["asset_id"]))
+        for cfg in p.get("disconnect_inputs",[]):graph_disconnect_input(find_port(pick(cfg["node"]),cfg["port"]))
+        for cfg in [*configs,*[{"key":k,"values":v} for k,v in p.get("values",{}).items()]]:
+            for port,value in cfg.get("values",{}).items():graph_write_input(find_port(pick(cfg["key"]),port),value,p.get("replace_connections",False))
+        for conn in p.get("connections",[]):
+            graph_connect(find_port(pick(conn["from"]),conn["out"],True),find_port(pick(conn["to"]),conn["in"]),p.get("replace_connections",False))
+        return {"nodes":graph_meta(graph),"aliases":{k:str(nodes[k].GetPath()) for k in keys},"removed_nodes":removed}
+    if new:
+        # Build detached first: a failed transaction cannot leave an empty material.
+        data=graph_transaction(graph,modify)
+        def insert():
+            doc.InsertMaterial(mat);doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,mat)
+            return {"id":handle(mat),"space":space,**data}
+        return change(doc,None,insert)
+    return change(doc,mat,lambda:{"id":handle(mat),"space":space,**graph_transaction(graph,modify)})
+
+# Surface aliases use only exact input-ID suffixes, never substring or UI-language guesses.
+# A missing/ambiguous port is reported rather than writing a different material attribute.
+SURFACE_ALIASES={
+ "color":("base_color","basecolor","color"),
+ "roughness":("refl_roughness","specular_roughness","roughness"),
+ "metalness":("metalness","base_metalness"),
+ "ior":("refl_ior","specular_ior","ior"),
+ "reflectance":("refl_weight","specular_weight","reflectance"),
+ "transmission":("transmission_weight","transmission"),
+ "emission_color":("emission_color","emissioncolor"),
+ "emission_strength":("emission_weight","emission_strength","emission_intensity"),
+}
+SURFACE_NODE_NAMES={"standardmaterial","openpbrmaterial","openpbrsurface","openpbr","standard_material"}
+SURFACE_FIELDS=(*SURFACE_ALIASES,"luminance","enable_luminance")
+def surface_values(p):
+    vals={k:p[k] for k in SURFACE_FIELDS if k in p}
+    if not vals:raise ValueError("Give at least one surface property")
+    for k,v in vals.items():
+        if k=="enable_luminance":
+            if not isinstance(v,bool):raise ValueError("enable_luminance must be boolean")
+        elif k in ("color","luminance","emission_color"):
+            vector(v)
+            if any(x<0 for x in v):raise ValueError(k+" must have nonnegative components")
+        elif isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v) or v<0 or (k=="ior" and v<1) or (k in ("roughness","metalness","reflectance","transmission") and v>1):
+            raise ValueError("Invalid surface property value: "+k)
+    if "luminance" in vals and "emission_color" in vals:raise ValueError("Use luminance or emission_color, not both")
+    if "enable_luminance" in vals and "emission_strength" in vals:raise ValueError("Use enable_luminance or emission_strength, not both")
+    return vals
+
+def surface_port(node,key):
+    # Priority order is semantic, not arbitrary: prefer the explicitly named
+    # base/specular port of the selected surface node over a generic color.
+    ports=graph_inputs(node)
+    for alias in SURFACE_ALIASES.get(key,()):
+        matches=[(name,port) for name,port in ports if name.rsplit("/",1)[-1].rsplit(".",1)[-1].casefold()==alias]
+        if len(matches)==1:return matches[0]
+        if len(matches)>1:raise ValueError("Ambiguous surface port for "+key+"; use set_graph_port")
+    return None
+
+def set_surface(doc,obj,p):
+    import maxon
+    if not isinstance(obj,c4d.BaseMaterial):raise ValueError("Expected material")
+    vals=surface_values(p)
+    spaces=node_spaces(obj)
+    if spaces:
+        if BATCHING:raise ValueError("Node-surface changes are graph transactions and cannot run inside apply_edits")
+        space=graph_space_for(obj,p.get("space"));graph=material_graph(obj,space)
+        if p.get("node"):n=find_node(graph,p["node"])
+        else:
+            candidates=[x for x in graph_nodes(graph) if graph_alias(x).casefold() in SURFACE_NODE_NAMES]
+            if len(candidates)!=1:raise ValueError("Select a unique surface node using list_graph_nodes and node")
+            n=candidates[0]
+        plan={};unsupported=[];connected=[]
+        for key,value in vals.items():
+            field="emission_color" if key=="luminance" else key
+            if key=="enable_luminance":field="emission_strength";value=1.0 if value else 0.0
+            if field in plan:raise ValueError("Conflicting emission parameters")
+            match=surface_port(n,field)
+            if match is None:unsupported.append(key);continue
+            name,port=match
+            if list(port.GetConnections(maxon.PORT_DIR.INPUT)):connected.append(key);continue
+            plan[field]=(key,name,port,value)
+        def modify():
+            return {key:{"port":name,"value":graph_write_input(port,value)} for key,name,port,value in plan.values()}
+        applied=change(doc,obj,lambda:graph_transaction(graph,modify)) if plan else {}
+        return {"updated":bool(applied),"engine":material_engine(obj),"space":space,"node":str(n.GetPath()),"applied":applied,"unsupported":unsupported,"connected":connected}
+    if obj.GetType()!=c4d.Mmaterial:
+        # Octane/legacy Redshift parameters are version-dependent. Inspect then
+        # explicitly use set_parameters; no guessed plugin parameter IDs.
+        return {"updated":False,"engine":material_engine(obj),"applied":{},"unsupported":list(vals),"note":"Use inspect_material then set_parameters with verified parameter IDs for this plugin."}
+    mapping={
+        "color":("MATERIAL_COLOR_COLOR","MATERIAL_USE_COLOR"),
+        "luminance":("MATERIAL_LUMINANCE_COLOR","MATERIAL_USE_LUMINANCE"),
+        "emission_color":("MATERIAL_LUMINANCE_COLOR","MATERIAL_USE_LUMINANCE"),
+        "emission_strength":("MATERIAL_LUMINANCE_BRIGHTNESS","MATERIAL_USE_LUMINANCE"),
+        "transmission":("MATERIAL_TRANSPARENCY_BRIGHTNESS","MATERIAL_USE_TRANSPARENCY"),
+        "ior":("MATERIAL_TRANSPARENCY_REFRACTION",None),
+        "enable_luminance":("MATERIAL_USE_LUMINANCE",None),
+    }
+    plan=[];unsupported=[];connected=[]
+    refprops={"roughness":("REFLECTION_LAYER_MAIN_VALUE_ROUGHNESS","REFLECTION_LAYER_MAIN_SHADER_ROUGHNESS"),
+              "reflectance":("REFLECTION_LAYER_MAIN_VALUE_REFLECTION","REFLECTION_LAYER_MAIN_SHADER_REFLECTION")}
+    for k,v in vals.items():
+        if k in refprops:
+            count=obj.GetReflectionLayerCount()
+            index=p.get("reflection_layer",0 if count==1 else None)
+            if index is None or index>=count:unsupported.append(k);continue
+            layer=obj.GetReflectionLayerIndex(index);base=layer.GetDataID()
+            sym,shader=refprops[k]
+            if obj[base+getattr(c4d,shader)] is not None:connected.append(k);continue
+            plan.append((k,base+getattr(c4d,sym),v,c4d.MATERIAL_USE_REFLECTION));continue
+        if k not in mapping:unsupported.append(k);continue
+        sym,toggle=mapping[k];pid=getattr(c4d,sym,None)
+        if pid is None:unsupported.append(k);continue
+        if k in ("color","luminance","emission_color"):v=vector(v)
+        plan.append((k,pid,v,getattr(c4d,toggle,None) if toggle else None))
+    def edit():
+        applied={}
+        for k,pid,v,toggle in plan:
+            if toggle is not None:obj[toggle]=True
+            obj[pid]=v;applied[k]=json_value(obj[pid])
+        # Explicit enable_luminance=false wins over an implicit enable.
+        if "enable_luminance" in vals:obj[c4d.MATERIAL_USE_LUMINANCE]=vals["enable_luminance"]
+        obj.Message(c4d.MSG_UPDATE);return applied
+    applied=change(doc,obj,edit) if plan else {}
+    return {"updated":bool(applied),"engine":material_engine(obj),"applied":applied,"unsupported":unsupported,"connected":connected}
+
+# ---- XPresso graph API (classic GraphView, not Maxon node materials) ----
+# IDs are resolved from the public c4d SDK constants. Explicit allowlist of
+# non-code operators: topology is arbitrary; code/Python and unknown plugins
+# remain unavailable through typed tools.
+XPRESSO_NAMES=("ABS","ADAPTER","BOOL","BOX","CLAMP","CMP","COLLISION","COLORSPACE","COLORTEMP","COMMENT","CONDITION","CONST","CROSS","DEGREE","DETAILS","DISTANCE","DOT","EQU","FLOATFUNC","FLOATMATH","FREEZE","HIERARCHY","INV","ITERATE","MATH","MATRIX2VECT","MATRIXCALCHPB","MATRIXMULVECTOR","MEMORY","MG_DATA","MG_FALLOFF","MG_SAMPLE","MG_SELECTION","MG_WEIGHT","MIX","MONOFLOP","NEARESTPOINT","NEARESTPOINTONSPLINE","NEG","NIL","NOISE","NOT","OBJECT","ORDER","POINT","POLYGON","RANDOM","RANGEMAPPER","RAY","REAL2VECT","RESULT","SELECTION","SOUND","SPLINE","SPY","SWITCH","TIME","TRACK","TRIGGER","TRIGO","VECT2MATRIX","VECT2REAL","VECTCALCMATRIX","VERTEXCOLOR","WEIGHTMAP")
+XPRESSO_ALIASES={"COMPARE":"CMP","VECTOR2MATRIX":"VECT2MATRIX","MATRIX2VECTOR":"MATRIX2VECT","VECTOR2REAL":"VECT2REAL","REAL2VECTOR":"REAL2VECT","TRIG":"TRIGO"}
+
+def xpresso_operators():
+    return {f"ID_OPERATOR_{name}":getattr(c4d,f"ID_OPERATOR_{name}") for name in XPRESSO_NAMES if isinstance(getattr(c4d,f"ID_OPERATOR_{name}",None),int)}
+
+def xpresso_operator(value):
+    ops=xpresso_operators()
+    if isinstance(value,str):
+        symbol=value.upper().removeprefix("ID_OPERATOR_")
+        key=ops.get("ID_OPERATOR_"+XPRESSO_ALIASES.get(symbol,symbol))
+    else:key=value if isinstance(value,int) and not isinstance(value,bool) else None
+    if key not in ops.values():raise PermissionError("Unsupported or script-capable XPresso operator. Use list_xpresso_operators")
+    return key
+
+def xpresso_tags(obj):
+    if isinstance(obj,c4d.BaseTag):return [obj] if obj.GetType()==c4d.Texpresso else []
+    if isinstance(obj,c4d.BaseObject):return [tag for tag in obj.GetTags() if tag.GetType()==c4d.Texpresso]
+    return []
+
+def xpresso_tag(obj):
+    tags=xpresso_tags(obj)
+    if len(tags)!=1:raise ValueError("Select one XPresso tag explicitly (get_graph_spaces details=true)")
+    return tags[0]
+
+def xpresso_entries(tag):
+    master=tag.GetNodeMaster()
+    if master is None:raise ValueError("No XPresso graph")
+    return master,[node for node,_,_ in hierarchy(master.GetRoot().GetDown())]
+
+def xpresso_node_id(node):return handle(node)
+
+def xpresso_get_node(tag,selector):
+    _,nodes=xpresso_entries(tag)
+    exact=[n for n in nodes if xpresso_node_id(n)==selector]
+    if len(exact)==1:return exact[0]
+    matches=[n for n in nodes if n.GetName()==selector]
+    if len(matches)!=1:raise ValueError("Select a unique XPresso node ID")
+    return matches[0]
+
+def xpresso_port_key(port):return f"{port.GetMainID()}:{port.GetSubID()}"
+
+def xpresso_port(node,selector,output=False):
+    ports=(node.GetOutPorts() if output else node.GetInPorts()) or []
+    s=str(selector)
+    if re.fullmatch(r"#\d+",s):
+        i=int(s[1:]);matches=ports[i:i+1]
+    else:
+        exact=[p for p in ports if xpresso_port_key(p)==s]
+        matches=exact or [p for p in ports if str(p.GetMainID())==s or p.GetName(node)==s]
+    if len(matches)!=1:raise ValueError("Ambiguous or invalid XPresso port: "+s+"; use main:sub or #index")
+    return matches[0]
+
+def xpresso_detail(tag,limit=100,offset=0,query="",values=False):
+    _,nodes=xpresso_entries(tag);out=[];q=query.casefold()
+    for n in nodes:
+        ins=n.GetInPorts() or [];outs=n.GetOutPorts() or []
+        row={"id":xpresso_node_id(n),"name":n.GetName(),"operator_id":n.GetOperatorID(),"inputs":[],"outputs":[]}
+        for ports,key in ((ins,"inputs"),(outs,"outputs")):
+            for i,port in enumerate(ports):
+                entry={"id":xpresso_port_key(port),"index":i,"main_id":port.GetMainID(),"sub_id":port.GetSubID(),"label":port.GetName(n),"type":port.GetValueType(),"connected":port.GetNrOfConnections()}
+                if values and key=="inputs":
+                    try:entry["value"]=json_value(n[port.GetMainID()])
+                    except Exception:pass
+                if key=="outputs":
+                    try:entry["to"]=[{"node":xpresso_node_id(t.GetNode()),"port":xpresso_port_key(t)} for t in port.GetDestination()]
+                    except Exception:entry["wire_read_error"]=True
+                row[key].append(entry)
+        if not q or q in str(row).casefold():out.append(row)
+    return {"space":"xpresso","tag":handle(tag),"nodes":out[offset:offset+limit],"total_nodes":len(out),"next_offset":offset+limit if offset+limit<len(out) else None}
+
+def xpresso_validate_params(node,parameters):
+    xpresso_operator(node.GetOperatorID())
+    # Description entries are the supported SDK's actual typed fields.
+    # set_values already validates type/links. Additional strict lookup avoids phantom IDs.
+    for k in parameters:
+        ids=param_ids(k);did,bc=find_param(node,ids)
+        if bc is None:raise ValueError("Unknown XPresso parameter: "+k)
+        if node.GetOperatorID()==getattr(c4d,"ID_OPERATOR_OBJECT",None) and ids==[getattr(c4d,"GV_OBJECT_OBJECT_ID",None)]:
+            raise PermissionError("Use the fixed object handle when creating an Object operator")
+        if any(s in (k+" "+bc.GetString(c4d.DESC_NAME)).casefold() for s in ("script","python","coffee","code","formula")):
+            raise PermissionError("Script/code XPresso parameter refused")
+    return set_values(node,parameters)
+
+def xpresso_add_port(node,selector,output=False):
+    ids=param_ids(selector);key=ids[0] if len(ids)==1 else descid(ids)
+    if not output:xpresso_safe_object_port(node,selector)
+    if isinstance(selector,list) and len(ids)>1 and node.GetOperatorID()==getattr(c4d,"ID_OPERATOR_OBJECT",None):
+        linked=node[c4d.GV_OBJECT_OBJECT_ID]
+        if linked is not None:key=find_param(linked,ids)[0]
+    direction=c4d.GV_PORT_OUTPUT if output else c4d.GV_PORT_INPUT
+    # AddPortIsOK validates the operator-specific resource identifier.
+    if not node.AddPortIsOK(direction,key):raise ValueError("Operator refuses port "+str(selector))
+    port=node.AddPort(direction,key,message=True)
+    if port is None:raise RuntimeError("Could not add XPresso port")
+    return port
+
+def xpresso_safe_object_port(node,selector):
+    # Writable Object-operator inputs must refer to an actual fixed, typed
+    # scene parameter. Never let a typed graph write source code or redirect
+    # its target to an arbitrary runtime object reference.
+    if node.GetOperatorID()!=getattr(c4d,"ID_OPERATOR_OBJECT",None):return
+    target=node[c4d.GV_OBJECT_OBJECT_ID]
+    if target is None or is_scripted(target):raise PermissionError("Object operator has no trusted non-script target")
+    ids=param_ids(selector)
+    did,bc=find_param(target,ids)
+    if bc is None:raise PermissionError("Unverified Object-operator input")
+    kind=dtype_name(did[did.GetDepth()-1].dtype)
+    if kind not in ("boolean","integer","number","vector","color","time"):
+        raise PermissionError("Object-operator inputs must be numeric, boolean, vector, color or time")
+    if any(x in bc.GetString(c4d.DESC_NAME).casefold() for x in ("script","python","coffee","code","formula")):
+        raise PermissionError("Script-bearing parameter refused")
+
+def xpresso_edit(doc,tag,fn):
+    # On existing tags, record an undo block with a guaranteed sentinel before
+    # touching graph data. On errors only roll back that block.
+    global LAST_UNDO
+    if BATCHING:
+        return change(doc,tag,fn)
+    check_write();c4d.StopAllThreads();doc.StartUndo()
+    try:
+        if not doc.AddUndo(c4d.UNDOTYPE_CHANGE_SMALL,doc.GetActiveRenderData()):
+            raise RuntimeError("Could not open safe undo for XPresso")
+    except BaseException:
+        doc.EndUndo();raise
+    try:
+        if tag is not None:doc.AddUndo(c4d.UNDOTYPE_CHANGE,tag)
+        result=fn()
+    except BaseException:
+        doc.EndUndo();doc.DoUndo();LAST_UNDO=None;c4d.EventAdd();raise
+    doc.EndUndo();c4d.EventAdd();LAST_UNDO=(doc,doc.GetDirty(c4d.DIRTYFLAGS_ALL));return result
+
+def xpresso_apply(doc,p):
+    obj=resolve(p["id"]);new=False
+    if p.get("tag"):
+        tag=xpresso_tag(resolve(p["tag"]))
+        if tag.GetObject()!=obj and tag!=obj:raise ValueError("XPresso tag does not belong to target")
+    elif isinstance(obj,c4d.BaseTag):tag=xpresso_tag(obj)
+    elif isinstance(obj,c4d.BaseObject):
+        tag=c4d.BaseTag(c4d.Texpresso);tag.SetName(p.get("name","Moosh MCP XPresso")[:128]);new=True
+    else:raise ValueError("Expected XPresso object/tag")
+    if "value" in p and any(k in p for k in ("nodes","connections","values","add_ports","disconnect_inputs")):raise ValueError("Legacy value mode cannot be combined with graph specification")
+    configs=p.get("nodes",[]);keys=[cfg["key"] for cfg in configs]
+    if len(set(keys))!=len(keys) or any(not k for k in keys):raise ValueError("Duplicate or empty XPresso alias")
+    for cfg in configs:xpresso_operator(cfg["operator"])
+    def mutate():
+        master,old=xpresso_entries(tag);root=master.GetRoot()
+        if not new:master.AddUndo()
+        aliases={xpresso_node_id(n):n for n in old}
+        for key in {n.GetName() for n in old}:
+            matches=[n for n in old if n.GetName()==key]
+            if len(matches)==1 and key not in aliases:aliases[key]=matches[0]
+        def pick(key):
+            n=aliases.get(key)
+            if n is None:raise ValueError("Unknown XPresso node "+key)
+            xpresso_operator(n.GetOperatorID())
+            return n
+        approved_ports=[]
+        def add_port(n,selector,output=False):
+            port=xpresso_add_port(n,selector,output)
+            if not output:approved_ports.append((n,xpresso_port_key(port)))
+            return port
+        if "value" in p:
+            val=float(p["value"])
+            if not math.isfinite(val):raise ValueError("Expected finite number")
+            a=master.CreateNode(root,c4d.ID_OPERATOR_CONST,x=100,y=100);a[c4d.GV_CONST_VALUE]=val
+            b=master.CreateNode(root,c4d.ID_OPERATOR_RESULT,x=260,y=100)
+            if not a.GetOutPort(0).Connect(b.GetInPort(0)):raise RuntimeError("Could not connect XPresso operators")
+        for i,cfg in enumerate(configs):
+            key=cfg["key"]
+            if key in aliases:raise ValueError("New XPresso alias collides with an existing node: "+key)
+            op=master.CreateNode(root,xpresso_operator(cfg["operator"]),x=cfg.get("x",100+i*160),y=cfg.get("y",100))
+            if op is None:raise RuntimeError("Could not create XPresso operator")
+            aliases[key]=op
+            if cfg.get("name"):op.SetName(cfg["name"][:128])
+            if "object" in cfg:
+                if op.GetOperatorID()!=getattr(c4d,"ID_OPERATOR_OBJECT",None):raise ValueError("object link applies only to Object operator")
+                linked=resolve(cfg["object"])
+                if is_scripted(linked):raise PermissionError("Cannot link a Python-bearing entity to XPresso")
+                op[c4d.GV_OBJECT_OBJECT_ID]=linked
+                if op[c4d.GV_OBJECT_OBJECT_ID]!=linked:raise RuntimeError("Could not link Object operator")
+            if cfg.get("parameters"):xpresso_validate_params(op,cfg["parameters"])
+            for selector in cfg.get("inputs",[]):add_port(op,selector)
+            for selector in cfg.get("outputs",[]):add_port(op,selector,True)
+        for cfg in p.get("add_ports",[]):add_port(pick(cfg["node"]),cfg["parameter"],cfg["direction"]=="output")
+        for cfg in p.get("disconnect_inputs",[]):
+            dest=xpresso_port(pick(cfg["node"]),cfg["port"])
+            if dest.IsIncomingConnected() and not dest.Remove():raise RuntimeError("Could not disconnect XPresso input")
+        for key,params in p.get("values",{}).items():xpresso_validate_params(pick(key),params)
+        for conn in p.get("connections",[]):
+            source=xpresso_port(pick(conn["from"]),conn["out"],True)
+            dest_node=pick(conn["to"]);dest=xpresso_port(dest_node,conn["in"])
+            if (dest_node,xpresso_port_key(dest)) not in approved_ports:xpresso_safe_object_port(dest_node,dest.GetMainID())
+            if dest.IsIncomingConnected():
+                if not p.get("replace_connections"):raise ValueError("XPresso input already connected")
+                if not dest.Remove():raise RuntimeError("Could not remove existing XPresso connection")
+            if not source.Connect(dest):raise RuntimeError("Could not connect XPresso ports")
+        return {"nodes":len(xpresso_entries(tag)[1]),"aliases":{k:xpresso_node_id(aliases[k]) for k in keys}}
+    if not new:
+        return xpresso_edit(doc,tag,lambda:{"id":handle(tag),**mutate()})
+    # A GraphView master is attached to the host tag. Insert under a guarded
+    # undo block and roll back if any graph operation fails.
+    def insert():
+        obj.InsertTag(tag);doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,tag)
+        return {"id":handle(tag),**mutate()}
+    return xpresso_edit(doc,None,insert)
+
+def xpresso_port_value(port,value):
+    tid=port.GetValueType()
+    def types(*names):
+        return {getattr(c4d,p+name,None) for name in names for p in ("ID_GV_VALUE_TYPE_","ID_GV_DATA_TYPE_")}
+    numeric=isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value)
+    if tid in types("BOOL") and isinstance(value,bool):return value
+    if tid in types("INTEGER") and numeric and int(value)==value:return int(value)
+    if tid in types("REAL") and numeric:return float(value)
+    if tid in types("VECTOR","NORMAL"):return vector(value)
+    if tid in types("TIME") and numeric:return c4d.BaseTime(float(value))
+    raise ValueError("Unsupported XPresso input value type; only verified numeric, bool, vector and time inputs are writable")
+
+def xpresso_write_port(doc,tag,p):
+    n=xpresso_get_node(tag,p["node"]);xpresso_operator(n.GetOperatorID());port=xpresso_port(n,p["port"])
+    xpresso_safe_object_port(n,port.GetMainID())
+    val=xpresso_port_value(port,p["value"])
+    if port.IsIncomingConnected() and not p.get("replace_connection"):raise ValueError("XPresso input is connected")
+    def edit():
+        tag.GetNodeMaster().AddUndo()
+        if port.IsIncomingConnected() and not port.Remove():raise RuntimeError("Could not disconnect XPresso input")
+        # GraphView stores a shared default for multiple ports with one main ID.
+        # The actual port's SDK value type is validated above. This also supports
+        # dynamic inputs absent from a node's Attribute Manager description.
+        n[port.GetMainID()]=val
+        got=n[port.GetMainID()]
+        if got is None:raise RuntimeError("Could not read the XPresso value back")
+        return {"updated":True,"value":json_value(got),"shared_main_id":port.GetMainID()}
+    return xpresso_edit(doc,tag,edit)
+
 def dispatch(name,p):
     global LAST_UNDO
     if name not in TOOLS:raise ValueError("Unknown tool")
@@ -1201,11 +2455,10 @@ def dispatch(name,p):
         elif name=="stop_render":
             if not WRITE:raise PermissionError("Write operations disabled")
         else:check_write()
-    if name=="ping":return {"bridge_version":VERSION,"cinema_version":c4d.GetC4DVersion(),"session_id":INSTANCE,"uptime_seconds":int(time.monotonic()-STARTED),"write_enabled":WRITE,"python_enabled":python_enabled(),"python_scope":"until_c4d_exit" if python_enabled() else "disabled","tools":len(TOOLS)}
+    if name=="get_renderer_capabilities":return renderer_capabilities(active())
+    if name=="ping":return {"bridge_version":VERSION,"cinema_version":c4d.GetC4DVersion(),"session_id":INSTANCE,"uptime_seconds":int(time.monotonic()-STARTED),"write_enabled":WRITE,"python_enabled":python_enabled(),"python_scope":"until_c4d_exit" if python_enabled() else "disabled","tools":len(TOOLS),"profile":PROFILE,"enabled_tools":len(permitted_tools()),"persistent_python_enabled":persistent_python_enabled()}
     if name=="get_render_status":
-        r=queue_status(p.get("job_id"))
-        r.update({kind:bool(c4d.CheckIsRunning(getattr(c4d,flag))) if hasattr(c4d,flag) else None for kind,flag in (("editor","CHECKISRUNNING_INTERNALRENDERING"),("external","CHECKISRUNNING_EXTERNALRENDERING"))})
-        return r
+        return queue_status(p.get("job_id"),p.get("inspect_outputs",False),p.get("offset",0),p.get("limit",50))
     if name=="run_batch":
         calls=p["calls"]
         if not 1<=len(calls)<=12:raise ValueError("Batch size 1–12")
@@ -1278,20 +2531,12 @@ def dispatch(name,p):
             return {"merged":True,"format":path.suffix.lower()[1:],"added":[meta(o,kind="object") for o in added[:200]],"added_count":len(added)}
         return change(doc,None,merge)
     if name in ("search_assets","list_graph_node_assets"):
-        return asset_search(p["query"],min(p.get("limit",30),200),name=="list_graph_node_assets")
-    if name=="insert_asset":
-        if p.get("trusted") is not True:raise ValueError("Only trusted user-approved assets")
-        import maxon
-        repo=maxon.AssetInterface.GetUserPrefsRepository()
-        aid=maxon.Id(p["asset_id"]);desc=repo.FindLatestAsset(maxon.AssetTypes.File(),aid,maxon.Id(),maxon.ASSET_FIND_MODE.LATEST)
-        if not desc:raise ValueError("Asset not found")
-        subtype=desc.GetMetaData().Get(maxon.ASSETMETADATA.SubType,maxon.Id())
-        allowed=[maxon.ASSETMETADATA.SubType_ENUM_Object,maxon.ASSETMETADATA.SubType_ENUM_Material]
-        if subtype not in allowed:raise ValueError("Only object and material assets are accepted")
-        if not maxon.AssetManagerInterface.LoadAssets(repo,[(aid,"")]):raise RuntimeError("Asset insertion failed")
-        c4d.EventAdd();LAST_UNDO=None;return {"inserted":str(aid)}
+        return asset_search(p.get("query",""),min(p.get("limit",30),200),name=="list_graph_node_assets",
+                            p.get("asset_type","all"),p.get("category"),p.get("keywords"),p.get("semantic",False))
+    if name=="insert_asset":return insert_scene_asset(doc,p)
+    if name=="publish_asset":return publish_scene_asset(doc,p)
     if name=="get_document_settings":
-        fps=doc.GetFps();rd=doc.GetActiveRenderData();return {"name":doc.GetDocumentName(),"fps":fps,"frame":doc.GetTime().GetFrame(fps),"start":doc.GetMinTime().GetFrame(fps),"end":doc.GetMaxTime().GetFrame(fps),"width":rd[c4d.RDATA_XRES],"height":rd[c4d.RDATA_YRES],"render_engine":render_engine(rd),"path":doc.GetDocumentPath(),"unsaved_changes":bool(doc.GetChanged())}
+        return document_view(doc)
     if name=="list_entities":
         kind=p.get("kind","all");limit=p.get("limit",1000);offset=p.get("offset",0);query=p.get("query","").casefold();deepest=p.get("max_depth",1<<30)
         def walk():
@@ -1311,12 +2556,27 @@ def dispatch(name,p):
                 for m in doc.GetMaterials():yield m,None,0,"material"
             if kind in ("all","layers"):
                 for l,par,dep in layers(doc):yield l,par,dep,"layer"
+            if kind=="render_data":
+                for rd in siblings(doc.GetFirstRenderData()):yield rd,None,0,"render_data"
+            if kind=="takes":
+                for take,par,dep in hierarchy(doc.GetTakeData().GetMainTake()):yield take,par,dep,"take"
+            if kind=="shaders":
+                for parent in doc.GetMaterials():
+                    for sh,par,dep in hierarchy(parent.GetFirstShader(),parent,1):yield sh,par,dep,"shader"
+            if kind=="video_posts":
+                for rd in siblings(doc.GetFirstRenderData()):
+                    for vp in siblings(rd.GetFirstVideoPost()):yield vp,rd,1,"video_post"
         items=[];total=0
         for o,par,dep,what in candidates():
             if query and query not in o.GetName().casefold():continue
             if "type_id" in p and o.GetType()!=p["type_id"]:continue
             total+=1
-            if offset<total<=offset+limit:items.append(meta(o,par,dep,what))
+            if offset<total<=offset+limit:
+                info=meta(o,par,dep,what)
+                if what=="render_data":info.update(active=o==doc.GetActiveRenderData(),render_engine=render_engine(o),resolution=[o[c4d.RDATA_XRES],o[c4d.RDATA_YRES]])
+                if what=="take":
+                    td=doc.GetTakeData(); info.update(active=o==td.GetCurrentTake(),camera=handle(o.GetCamera(td)),render_data=handle(o.GetRenderData(td)))
+                items.append(info)
         more=total>offset+len(items)
         return {"entities":items,"total":total,"truncated":more,"next_offset":offset+len(items) if more else None}
     if name=="get_scene_summary":return scene_summary(doc)
@@ -1324,7 +2584,10 @@ def dispatch(name,p):
         rows=[t for t in scene_textures(doc) if not (p.get("missing_only") and t.get("exists"))]
         limit=p.get("limit",200);offset=p.get("offset",0)
         return {"textures":[{"file":t.get("filename",""),"exists":bool(t.get("exists")),"owner":{"id":handle(t["owner"]),"name":t["owner"].GetName()} if t.get("owner") is not None else None,"node_path":t.get("nodePath",""),"node_space":t.get("nodeSpace","")} for t in rows[offset:offset+limit]],"total":len(rows),"next_offset":offset+limit if offset+limit<len(rows) else None}
-    if name=="get_selection":return [meta(o,kind="object") for o in doc.GetActiveObjects(c4d.GETACTIVEOBJECTFLAGS_0)]
+    if name=="get_selection":
+        if not p.get("detailed"):return [meta(o,kind="object") for o in doc.GetActiveObjects(c4d.GETACTIVEOBJECTFLAGS_0)]
+        objects=[meta(o,kind="object") for o in doc.GetActiveObjects(c4d.GETACTIVEOBJECTFLAGS_CHILDREN|c4d.GETACTIVEOBJECTFLAGS_SELECTIONORDER)]
+        return {"objects":objects,"tags":[meta(t,t.GetObject(),kind="tag") for t in doc.GetActiveTags()],"materials":[meta(m,kind="material") for m in doc.GetActiveMaterials()],"primary":objects[0]["id"] if objects else None}
     if name=="list_layers":return [{**meta(l,par,dep,"layer"),"flags":json_value(l.GetLayerData(doc,True))} for l,par,dep in layers(doc)]
     if name=="list_plugins":
         q=p.get("query","").casefold();out=[]
@@ -1332,14 +2595,40 @@ def dispatch(name,p):
             if q in plugin.GetName().casefold():out.append({"name":plugin.GetName(),"id":plugin.GetID()})
         return out[:min(p.get("limit",250),1000)]
     if name=="set_selection":
-        selected=[obj_only(i) for i in p["ids"]]
-        for o in doc.GetActiveObjects(c4d.GETACTIVEOBJECTFLAGS_CHILDREN):o.DelBit(c4d.BIT_ACTIVE)
-        for o in selected:doc.SetActiveObject(o,c4d.SELECTION_ADD)
-        c4d.EventAdd();LAST_UNDO=None;return {"selected":len(selected)}
+        selected=[resolve(i) for i in p["ids"]]
+        classes=(c4d.BaseObject,c4d.BaseTag,c4d.BaseMaterial)
+        if any(not isinstance(o,classes) for o in selected):raise ValueError("Selection needs object, tag or material handles")
+        if any(is_scripted(o) for o in selected):raise PermissionError("Python-bearing entities cannot be selected by this tool")
+        mode=p.get("mode","replace")
+        changed=[False]
+        def select():
+            if mode=="replace":
+                represented=tuple(c for c in classes if any(isinstance(o,c) for o in selected))
+                if p.get("all_types"):represented=classes
+                elif not selected:represented=(c4d.BaseObject,)
+                for old in doc.GetSelection():
+                    if isinstance(old,represented):doc.SetSelection(old,c4d.SELECTION_SUB);changed[0]=True
+            for o in selected:
+                active_now=o.GetBit(c4d.BIT_ACTIVE)
+                if (mode=="subtract" and active_now) or (mode!="subtract" and not active_now):
+                    doc.SetSelection(o,c4d.SELECTION_SUB if mode=="subtract" else c4d.SELECTION_ADD);changed[0]=True
+            # Reconcile selection state with the documented getters.
+            doc.GetActiveObject();doc.GetActiveTag();doc.GetActiveMaterials()
+            return {"selected":len(doc.GetSelection()),"mode":mode}
+        result=change(doc,None,select)
+        if not changed[0]:LAST_UNDO=None
+        return result
     if name=="set_document_settings":
         fps=p.get("fps",doc.GetFps()); start=p.get("start",doc.GetMinTime().GetFrame(fps));end=p.get("end",doc.GetMaxTime().GetFrame(fps))
         if start>end:raise ValueError("Start must be <= end")
+        if BATCHING and any(k in p for k in ("fps","start","end","frame","active_camera","active_take")):raise ValueError("Timeline and activation changes are not guaranteed undoable in a batch")
+        take=take_from_handle(doc,p["active_take"]) if "active_take" in p else None
+        camera=camera_from_handle(p["active_camera"]) if "active_camera" in p else None
+        if "active_camera" in p and doc.GetActiveBaseDraw() is None:raise RuntimeError("No active viewport")
+        engine=renderer_id(p["render_engine"]) if "render_engine" in p else None
         def edit():
+            if take is not None:doc.GetTakeData().SetCurrentTake(take)
+            if "active_camera" in p:doc.GetActiveBaseDraw().SetSceneCamera(camera)
             rd=doc.GetActiveRenderData()
             if "fps" in p:doc.SetFps(fps)
             if "start" in p:doc.SetMinTime(c4d.BaseTime(start,fps))
@@ -1350,47 +2639,41 @@ def dispatch(name,p):
                 if "width" in p:rd[c4d.RDATA_XRES]=p["width"]
                 if "height" in p:rd[c4d.RDATA_YRES]=p["height"]
             if "render_engine" in p:
-                doc.AddUndo(c4d.UNDOTYPE_CHANGE,rd);rd[c4d.RDATA_RENDERENGINE]=getattr(c4d,"RDATA_RENDERENGINE_"+p["render_engine"].upper())
-            return {"updated":True}
-        return change(doc,doc,edit)
-    if name=="apply_node_material_graph":
-        import maxon
-        space={"standard":"net.maxon.nodespace.standard","redshift":"com.redshift3d.redshift4c4d.class.nodespace"}[p["engine"]]
-        prefix={"standard":("net.maxon.pattern.node.",),"redshift":("com.redshift3d.redshift4c4d.nodes.core.",)}[p["engine"]]
-        configs=p.get("nodes",[]);keys=[n["key"] for n in configs]
-        if len(keys)!=len(set(keys)) or any(not n["asset_id"].startswith(prefix) or "osl" in n["asset_id"] for n in configs):raise ValueError("Duplicate key or node type outside the engine's built-in nodes")
-        mat=c4d.BaseMaterial(c4d.Mmaterial);mat.SetName(p["name"][:128])
-        graph=mat.GetNodeMaterialReference().CreateDefaultGraph(maxon.Id(space))
-        if graph.IsNullValue():raise RuntimeError("Graph creation failed")
-        def add_graph():
-            doc.InsertMaterial(mat);doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,mat)
-            def add_nodes():
-                defaults=graph_nodes(graph);nodes={str(n.GetId()):n for n in defaults}
-                # Default nodes have generated IDs, so "standardmaterial" or "output" also works when unique.
-                short=[str(n.GetValue("net.maxon.node.attribute.assetid")[0]).split(",")[0].strip("(").split(".")[-1] for n in defaults]
-                for n,alias in zip(defaults,short):
-                    if short.count(alias)==1:nodes.setdefault(alias,n)
-                for cfg in configs:nodes[cfg["key"]]=graph.AddChild(maxon.Id(),maxon.Id(cfg["asset_id"]))
-                def pick(key):
-                    if key not in nodes:raise ValueError(f"Unknown node {key}; available: {', '.join(nodes)}")
-                    return nodes[key]
-                for cfg in [*configs,*[{"key":k,"values":v} for k,v in p.get("values",{}).items()]]:
-                    for port,value in cfg.get("values",{}).items():set_port(find_port(pick(cfg["key"]),port),value)
-                for conn in p.get("connections",[]):
-                    find_port(pick(conn["from"]),conn["out"],True).Connect(find_port(pick(conn["to"]),conn["in"]))
-            graph_transaction(graph,add_nodes)
-            return {"id":handle(mat),"space":space,"nodes":graph_meta(graph)}
-        return change(doc,None,add_graph)
+                doc.AddUndo(c4d.UNDOTYPE_CHANGE,rd);set_renderer_id(doc,rd,engine)
+            return {"updated":True,"settings":document_view(doc)}
+        result=change(doc,None,edit)
+        # A pure timeline/activation edit may produce no undo record; never
+        # let the bridge consume the user's prior undo item in that case.
+        if not any(k in p for k in ("width","height","render_engine")):LAST_UNDO=None
+        return result
+    if name=="apply_node_material_graph":return apply_material_graph(doc,p)
     if name=="create_entity":
-        parent=obj_only(p["parent"]) if p.get("parent") else None
-        entity=new_object(p);material=isinstance(entity,c4d.BaseMaterial)
-        entity.SetName(p["name"][:128])
-        if not material:set_xform(entity,p)
+        kind=p.get("kind")
+        parent=resolve(p["parent"]) if p.get("parent") else None
+        entity=new_object(p);entity.SetName(p["name"][:128])
+        if kind=="tag":
+            if not isinstance(parent,c4d.BaseObject):raise ValueError("Tag requires parent object")
+        elif kind=="shader":
+            if not isinstance(parent,(c4d.BaseMaterial,c4d.BaseShader,c4d.BaseTag,c4d.BaseObject)):raise ValueError("Shader requires a material, shader, tag or object parent")
+        elif kind=="video_post":
+            parent=parent or doc.GetActiveRenderData()
+            if not isinstance(parent,c4d.documents.RenderData):raise ValueError("Video post requires render settings parent")
+            if not entity.RenderEngineCheck(parent[c4d.RDATA_RENDERENGINE]):raise ValueError("Video post not supported by this renderer")
+        elif isinstance(entity,c4d.BaseMaterial):
+            if parent is not None:raise ValueError("Materials do not have object parents")
+            kind="material"
+        else:
+            if parent is not None and not isinstance(parent,c4d.BaseObject):raise ValueError("Expected parent object")
+            set_xform(entity,p);kind="object"
+        if parent is not None and is_scripted(parent):raise PermissionError("Cannot edit a Python-bearing parent")
         def insert():
-            if material:doc.InsertMaterial(entity)
+            if kind=="material":doc.InsertMaterial(entity)
+            elif kind=="tag":parent.InsertTag(entity)
+            elif kind=="shader":parent.InsertShader(entity)
+            elif kind=="video_post":parent.InsertVideoPost(entity)
             else:doc.InsertObject(entity,parent)
             doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,entity)
-            out=meta(entity,parent,0,"material" if material else "object")
+            out=meta(entity,parent,0,kind)
             if p.get("values"):
                 try:out["values"]=set_values(entity,p["values"])
                 except Exception:entity.Remove();raise
@@ -1415,17 +2698,47 @@ def dispatch(name,p):
             return {"assigned":out}
         return change(doc,None,assign)
     if name=="create_render_data":
-        rd=doc.GetActiveRenderData().GetClone();rd.SetName(p["name"][:128])
+        matches=[r for r in siblings(doc.GetFirstRenderData()) if r.GetName()==p["name"]]
+        if p.get("update_existing") and len(matches)!=1:raise ValueError("Expected unique existing render settings name")
+        update=p.get("update_existing",False)
+        if BATCHING and p.get("activate",True):raise ValueError("Render settings activation is not guaranteed undoable in a batch; use activate=false")
+        rd=matches[0] if update else doc.GetActiveRenderData().GetClone()
+        if rd is None:raise RuntimeError("Could not clone render settings")
+        engine=renderer_id(p["render_engine"]) if "render_engine" in p else None
+        if "start" in p or "end" in p:
+            fps=doc.GetFps()
+            start=p.get("start",rd[c4d.RDATA_FRAMEFROM].GetFrame(fps))
+            end=p.get("end",rd[c4d.RDATA_FRAMETO].GetFrame(fps))
+            if start>end:raise ValueError("Start must be <= end")
         def insert_rd():
-            doc.InsertRenderData(rd);doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,rd);doc.SetActiveRenderData(rd)
-            return {"name":rd.GetName()}
-        return change(doc,None,insert_rd)
+            if not update:
+                rd.SetName(p["name"][:128]);doc.InsertRenderData(rd);doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,rd)
+            if "width" in p:rd[c4d.RDATA_XRES]=p["width"]
+            if "height" in p:rd[c4d.RDATA_YRES]=p["height"]
+            if engine is not None:set_renderer_id(doc,rd,engine)
+            if "start" in p or "end" in p:
+                rd[c4d.RDATA_FRAMESEQUENCE]=c4d.RDATA_FRAMESEQUENCE_MANUAL
+                rd[c4d.RDATA_FRAMEFROM]=c4d.BaseTime(start,fps);rd[c4d.RDATA_FRAMETO]=c4d.BaseTime(end,fps)
+            if p.get("activate",True):doc.SetActiveRenderData(rd)
+            return {"id":handle(rd),"name":rd.GetName(),"active":rd==doc.GetActiveRenderData(),"render_engine":render_engine(rd),"resolution":[rd[c4d.RDATA_XRES],rd[c4d.RDATA_YRES]]}
+        return change(doc,rd if update else None,insert_rd)
     if name=="create_take":
         td=doc.GetTakeData()
+        update=p.get("update_existing",False)
+        matches=[t for t,_,_ in hierarchy(td.GetMainTake().GetDown()) if t.GetName()==p["name"]]
+        if update and len(matches)!=1:raise ValueError("Expected unique existing non-main take name")
+        if update and "parent" in p:raise ValueError("Updating a take does not reparent it")
+        parent=take_from_handle(doc,p["parent"]) if "parent" in p else td.GetCurrentTake()
+        camera=camera_from_handle(p["camera"]) if "camera" in p else None
+        rd=renderdata_from_handle(p["render_data"]) if "render_data" in p else None
         def add_take():
-            take=td.AddTake(p["name"][:128],td.GetCurrentTake(),None)
+            take=matches[0] if update else td.AddTake(p["name"][:128],parent,None)
             if not take:raise RuntimeError("Take creation failed")
-            return {"name":take.GetName()}
+            if update:doc.AddUndo(c4d.UNDOTYPE_CHANGE,take)
+            if "camera" in p:take.SetCamera(td,camera)
+            if "render_data" in p:take.SetRenderData(td,rd)
+            if p.get("activate"):td.SetCurrentTake(take)
+            return {"id":handle(take),"name":take.GetName(),"camera":handle(take.GetCamera(td)),"render_data":handle(take.GetRenderData(td)),"active":td.GetCurrentTake()==take}
         return change(doc,None,add_take)
     if name=="create_layer":
         parent=resolve(p["parent"]) if p.get("parent") else None
@@ -1437,22 +2750,49 @@ def dispatch(name,p):
     if name=="undo":
         if not LAST_UNDO or LAST_UNDO[0]!=doc or LAST_UNDO[1]!=doc.GetDirty(c4d.DIRTYFLAGS_ALL):raise RuntimeError("No verified current bridge undo; use Cinema 4D Undo manually")
         doc.DoUndo();LAST_UNDO=None;c4d.EventAdd();return {"undone":True}
+    if name=="list_xpresso_operators":
+        q=p.get("query","").casefold();limit=p.get("limit",250);offset=p.get("offset",0)
+        ops=[{"symbol":k,"id":v} for k,v in sorted(xpresso_operators().items()) if q in k.casefold() or q in str(v)]
+        return {"operators":ops[offset:offset+limit],"total":len(ops),"next_offset":offset+limit if offset+limit<len(ops) else None}
+    if name=="apply_xpresso_graph":return xpresso_apply(doc,p)
     obj=resolve(p["id"])
     if name=="set_take_override":
         td=doc.GetTakeData()
-        matches=[t for t,_,_ in hierarchy(td.GetMainTake().GetDown()) if t.GetName()==p["take_name"]]
-        if len(matches)!=1:raise ValueError("Expected a unique non-main take")
-        o=obj_only(p["id"]);par={"position":c4d.ID_BASEOBJECT_REL_POSITION,"rotation":c4d.ID_BASEOBJECT_REL_ROTATION,"scale":c4d.ID_BASEOBJECT_REL_SCALE}[p["channel"]]
-        did=c4d.DescID(c4d.DescLevel(par,c4d.DTYPE_VECTOR,0));value=vector(p["value"]);old=o.GetParameter(did,c4d.DESCFLAGS_GET_0)
+        if is_scripted(obj):raise PermissionError("Cannot override Python-bearing entity")
+        if ("take_id" in p)==("take_name" in p):raise ValueError("Give take_id or take_name")
+        if "take_id" in p:
+            take=take_from_handle(doc,p["take_id"])
+            if take.IsMain():raise ValueError("Expected non-main take")
+        else:
+            matches=[t for t,_,_ in hierarchy(td.GetMainTake().GetDown()) if t.GetName()==p["take_name"]]
+            if len(matches)!=1:raise ValueError("Expected unique non-main take")
+            take=matches[0]
+        if ("channel" in p)==("parameter" in p):raise ValueError("Give channel or parameter")
+        ids=channel_ids(p["channel"]) if "channel" in p else param_ids(p["parameter"])
+        if "channel" in p:
+            obj=obj_only(p["id"])
+            did=c4d.DescID(c4d.DescLevel(ids[0],c4d.DTYPE_VECTOR,0));value=vector(p["value"])
+        else:
+            did,bc=find_param(obj,ids)
+            # An unknown container key must not be accepted as an override.
+            if bc is None and not (len(ids)==2 and ids[-1] in (c4d.VECTOR_X,c4d.VECTOR_Y,c4d.VECTOR_Z) and find_param(obj,ids[:1])[1] is not None):raise ValueError("Parameter not described by target")
+            value=convert(obj,did,bc,p["value"])
+        old=obj.GetParameter(did,c4d.DESCFLAGS_GET_0)
         def override():
-            node=matches[0].FindOrAddOverrideParam(td,o,did,value,old)
+            node=take.FindOrAddOverrideParam(td,obj,did,value,old)
             if node is None:raise RuntimeError("Override failed")
-            node.UpdateSceneNode(td,did);return {"take":matches[0].GetName(),"overridden":p["channel"]}
-        return change(doc,o,override)
+            doc.AddUndo(c4d.UNDOTYPE_CHANGE,node)
+            if not node.SetParameter(did,value,c4d.DESCFLAGS_SET_0):raise ValueError("Override value rejected")
+            node.UpdateSceneNode(td,did)
+            return {"take":take.GetName(),"take_id":handle(take),"overridden":p.get("channel",ids),"value":json_value(node.GetParameter(did,c4d.DESCFLAGS_GET_0))}
+        return change(doc,None,override)
     if name=="send_modeling_command":
         o=obj_only(p["id"])
+        if p["command"]=="explode_segments":return explode_spline(doc,o,p.get("name"))
         return model_copy(doc,o,p["command"],p.get("name")) if p["command"] in COPY_COMMANDS else model_edit(doc,o,p["command"],p)
-    if name=="get_transform":return xform(obj_only(p["id"]))
+    if name=="get_transform":
+        obj=obj_only(p["id"]);space=p.get("space","local")
+        return sample_transforms(doc,obj,p["frames"],space) if "frames" in p else xform(obj,space)
     if name=="get_entity_description":
         entries,matched=describe(obj,p.get("limit",250),p.get("offset",0),p.get("query",""),p.get("include_values",False))
         return {"entity":meta(obj),"parameters":entries,"matched":matched}
@@ -1466,12 +2806,25 @@ def dispatch(name,p):
     if name=="get_entity_layer":
         l=obj.GetLayerObject(doc);return meta(l,kind="layer") if l else None
     if name=="get_mesh":
-        if not isinstance(obj,c4d.PolygonObject):raise ValueError("Only polygon meshes; generators must be converted manually")
-        r={"points":obj.GetPointCount(),"polygons":obj.GetPolygonCount()}
+        limit=min(p.get("limit",10000),100000);offset=p.get("offset",0)
+        if isinstance(obj,c4d.SplineObject):
+            segment_count=obj.GetSegmentCount();r={"kind":"spline","points":obj.GetPointCount(),"segments":segment_count,"polygons":0,"interpolation_type":obj.GetInterpolationType(),"closed":obj.IsClosed()}
+            if p.get("include_geometry"):
+                r["vertices"]=json_value(obj.GetAllPoints()[offset:offset+limit])
+                r["segment_info"]=[obj.GetSegment(i) for i in range(offset,min(offset+limit,segment_count))] if segment_count else [{"cnt":r["points"],"closed":r["closed"],"implicit":True}]
+                r["tangents"]=json_value([obj.GetTangent(i) for i in range(offset,min(offset+limit,obj.GetTangentCount()))])
+                r["truncated"]=max(r["points"],segment_count)>offset+limit
+            if p.get("edges"):raise ValueError("Unique edge enumeration is for polygon geometry")
+            return r
+        if not isinstance(obj,c4d.PolygonObject):raise ValueError("Only editable polygon and spline objects")
+        r={"kind":"polygon","points":obj.GetPointCount(),"polygons":obj.GetPolygonCount()}
         if p.get("include_geometry"):
-            limit=min(p.get("limit",10000),100000)
-            r["vertices"]=json_value(obj.GetAllPoints()[:limit]);r["faces"]=[[x.a,x.b,x.c,x.d] for x in obj.GetAllPolygons()[:limit]]
-            r["truncated"]=r["points"]>limit or r["polygons"]>limit
+            r["vertices"]=json_value(obj.GetAllPoints()[offset:offset+limit]);r["faces"]=[[x.a,x.b,x.c,x.d] for x in obj.GetAllPolygons()[offset:offset+limit]]
+            r["truncated"]=r["points"]>offset+limit or r["polygons"]>offset+limit
+        if p.get("edges"):
+            edges=mesh_edge_map(obj.GetAllPolygons());r["edge_count"]=len(edges)
+            r["edges"]=[{"index":i,**edges[i]} for i in range(offset,min(len(edges),offset+limit))]
+            r["truncated"]=r.get("truncated",False) or len(edges)>offset+limit
         return r
     if name=="list_user_data":
         return [{"id":desc_parts(did),"name":bc.GetString(c4d.DESC_NAME),"value":json_value(obj.GetParameter(did,c4d.DESCFLAGS_GET_0))} for did,bc in obj.GetUserDataContainer()]
@@ -1483,7 +2836,12 @@ def dispatch(name,p):
     if name=="get_shader_tree":
         if not isinstance(obj,c4d.BaseMaterial):raise ValueError("Expected material")
         return [meta(s,par,dep,"shader") for s,par,dep in hierarchy(obj.GetFirstShader())]
-    if name=="get_graph_spaces":return [str(i) for i,_ in obj.GetAllNimbusRefs()]
+    if name=="get_graph_spaces":
+        if isinstance(obj,c4d.BaseMaterial):
+            spaces=node_spaces(obj)
+            return {"spaces":spaces,"engine":material_engine(obj),"editor_space":str(c4d.GetActiveNodeSpaceId()) if hasattr(c4d,"GetActiveNodeSpaceId") else None} if p.get("details") else spaces
+        tags=xpresso_tags(obj)
+        return {"spaces":["xpresso"] if tags else [],"tags":[meta(t,kind="tag") for t in tags]} if p.get("details") else (["xpresso"] if tags else [])
     if name=="set_keyframe":
         animate(doc,obj_only(p["id"]),channel_ids(p["channel"]),[{"frame":p["frame"],"value":p["value"]}])
         return {"channel":p["channel"],"frame":p["frame"],"value":float(p["value"])}
@@ -1502,9 +2860,31 @@ def dispatch(name,p):
         if not 0<=ki<curve.GetKeyCount():raise ValueError("Key index out of range")
         return change(doc,track,lambda:(curve.DelKey(ki),{"removed":True})[1])
     if name=="add_user_data":
-        dtype={"float":c4d.DTYPE_REAL,"integer":c4d.DTYPE_LONG,"bool":c4d.DTYPE_BOOL,"text":c4d.DTYPE_STRING}[p["kind"]]
+        if is_scripted(obj):raise PermissionError("Cannot edit Python-bearing entity")
+        kind=p["kind"];dtype={"float":c4d.DTYPE_REAL,"integer":c4d.DTYPE_LONG,"bool":c4d.DTYPE_BOOL,"text":c4d.DTYPE_STRING,"vector":c4d.DTYPE_VECTOR,"color":c4d.DTYPE_COLOR}[kind]
         bc=c4d.GetCustomDatatypeDefault(dtype);bc[c4d.DESC_NAME]=p["name"][:128]
-        return change(doc,obj,lambda:{"parameter":desc_parts(obj.AddUserData(bc))})
+        numeric=kind in ("float","integer")
+        def user_value(v):
+            if kind in ("float","integer"):
+                if isinstance(v,bool) or not isinstance(v,(int,float)) or (kind=="integer" and int(v)!=v):raise ValueError("Wrong numeric user-data value")
+                return int(v) if kind=="integer" else float(v)
+            if kind=="bool" and isinstance(v,bool):return v
+            if kind=="text" and isinstance(v,str):return v
+            if kind in ("vector","color"):return vector(v)
+            raise ValueError("Wrong user-data type")
+        if any(k in p for k in ("minimum","maximum","step","unit")) and not numeric:raise ValueError("Range/options apply to numeric user data")
+        if "minimum" in p and "maximum" in p and p["minimum"]>p["maximum"]:raise ValueError("Invalid user-data range")
+        if "step" in p and p["step"]<=0:raise ValueError("Step must be positive")
+        for key,const in (("minimum","DESC_MIN"),("maximum","DESC_MAX"),("step","DESC_STEP"),("default","DESC_DEFAULT")):
+            if key in p:bc[getattr(c4d,const)]=user_value(p[key])
+        if "unit" in p:bc[c4d.DESC_UNIT]=getattr(c4d,"DESC_UNIT_"+p["unit"].upper())
+        value=user_value(p["value"]) if "value" in p else None
+        def add_user():
+            did=obj.AddUserData(bc)
+            if did is None:raise RuntimeError("Cinema 4D refused user data")
+            if value is not None and not obj.SetParameter(did,value,c4d.DESCFLAGS_SET_0):raise ValueError("Initial user-data value rejected")
+            return {"parameter":desc_parts(did),"value":json_value(obj.GetParameter(did,c4d.DESCFLAGS_GET_0))}
+        return change(doc,obj,add_user)
     if name=="remove_user_data":
         did=descid(p["parameter"])
         for uid,_ in obj.GetUserDataContainer():
@@ -1513,17 +2893,48 @@ def dispatch(name,p):
     if name=="set_mesh":
         if not isinstance(obj,c4d.PolygonObject):raise ValueError("Expected editable polygon object")
         vs=[vector(v) for v in p["vertices"]]
-        if len(vs)!=obj.GetPointCount():raise ValueError("Point count must match existing topology")
-        return change(doc,obj,lambda:(obj.SetAllPoints(vs),obj.Message(c4d.MSG_UPDATE),{"points":len(vs)})[2])
+        current=[(f.a,f.b,f.c,f.d) for f in obj.GetAllPolygons()]
+        faces=mesh_faces(p["faces"],len(vs)) if "faces" in p else current
+        if "faces" not in p and len(vs)!=obj.GetPointCount():raise ValueError("Point count must match existing topology; pass faces to change topology")
+        topology_changed=len(vs)!=obj.GetPointCount() or faces!=current
+        if topology_changed:
+            if not p.get("topology_confirm"):raise ValueError("Set topology_confirm=true to replace mesh topology")
+            if not topology_safe(obj):raise ValueError("Mesh has tags which may contain topology-dependent data")
+        def write_mesh():
+            if topology_changed:
+                if not obj.ResizeObject(len(vs),len(faces)):raise RuntimeError("Mesh allocation failed")
+                for i,f in enumerate(faces):obj.SetPolygon(i,c4d.CPolygon(*f))
+                obj.GetPointS().DeselectAll();obj.GetPolygonS().DeselectAll();obj.GetEdgeS().DeselectAll()
+            obj.SetAllPoints(vs);obj.Message(c4d.MSG_UPDATE)
+            return {"id":handle(obj),"points":obj.GetPointCount(),"polygons":obj.GetPolygonCount(),"topology_changed":topology_changed}
+        return change(doc,obj,write_mesh)
     if name=="set_mesh_selection":
         if not isinstance(obj,c4d.PolygonObject):raise ValueError("Expected editable polygon object")
-        sel=getattr(obj,SELECTIONS[p["kind"]])();count={"points":obj.GetPointCount(),"edges":obj.GetPolygonCount()*4,"polygons":obj.GetPolygonCount()}[p["kind"]]
+        kind=p["kind"];sel=getattr(obj,SELECTIONS[kind])()
         ix=p["indices"]
-        if any(not isinstance(i,int) or not 0<=i<count for i in ix):raise ValueError("Index out of range")
+        if kind=="edges":
+            edges=mesh_edge_map(obj.GetAllPolygons())
+            unique=p.get("edge_index_space","polygon")=="unique"
+            if unique:
+                if any(not 0<=i<len(edges) for i in ix):raise ValueError("Unique edge index out of range")
+                selected=[edges[i] for i in set(ix)]
+            else:
+                occ={i:e for e in edges for i in e["indices"]}
+                if any(i not in occ for i in ix):raise ValueError("Invalid polygon edge occurrence (triangles have no edge 2)")
+                selected=[occ[i] for i in set(ix)]
+            occurrences={i for edge in selected for i in edge["indices"]}
+        else:
+            count=obj.GetPointCount() if kind=="points" else obj.GetPolygonCount()
+            if any(not 0<=i<count for i in ix):raise ValueError("Index out of range")
+            occurrences=set(ix)
+        if BATCHING and p.get("activate"):raise ValueError("Editor mode activation is not guaranteed undoable in a batch")
         def select():
             sel.DeselectAll()
-            for i in ix:sel.Select(i)
-            return {"selected":len(set(ix))}
+            for i in occurrences:sel.Select(i)
+            if p.get("activate"):
+                doc.SetActiveObject(obj,c4d.SELECTION_NEW)
+                doc.SetMode(getattr(c4d,{"points":"Mpoints","edges":"Medges","polygons":"Mpolygons"}[kind]))
+            return {"selected":len(set(ix)),"edge_index_space":p.get("edge_index_space","polygon") if kind=="edges" else None,"selected_occurrences":len(occurrences)}
         return change(doc,obj,select)
     if name=="list_mograph_clones":
         from c4d.modules import mograph
@@ -1531,49 +2942,37 @@ def dispatch(name,p):
         if md is None:return {"count":0,"positions":[]}
         mats=md.GetArray(c4d.MODATA_MATRIX) or [];lim=min(p.get("limit",1000),10000)
         return {"count":md.GetCount(),"positions":[json_value(m.off) for m in mats[:lim]],"truncated":len(mats)>lim}
-    if name=="set_material_surface":
-        if not isinstance(obj,c4d.BaseMaterial) or obj.GetType()!=c4d.Mmaterial or obj.GetAllNimbusRefs():raise ValueError("Expected classic standard material")
-        color=vector(p["color"]) if "color" in p else None
-        lum=vector(p["luminance"]) if "luminance" in p else None
-        for v in (color,lum):
-            if v and not all(0<=x<=1 for x in (v.x,v.y,v.z)):raise ValueError("Color components must be 0..1")
-        def edit():
-            if color is not None:obj[c4d.MATERIAL_USE_COLOR]=True;obj[c4d.MATERIAL_COLOR_COLOR]=color
-            if lum is not None:obj[c4d.MATERIAL_LUMINANCE_COLOR]=lum
-            if "enable_luminance" in p:obj[c4d.MATERIAL_USE_LUMINANCE]=p["enable_luminance"]
-            obj.Message(c4d.MSG_UPDATE);return {"updated":True}
-        return change(doc,obj,edit)
+    if name=="set_material_surface":return set_surface(doc,obj,p)
     if name=="list_graph_nodes":
-        return graph_meta(material_graph(obj,p["space"]),min(p.get("limit",100),1000))
+        space=p.get("space")
+        if space=="xpresso" or (space is None and not isinstance(obj,c4d.BaseMaterial)):
+            return xpresso_detail(xpresso_tag(obj),p.get("limit",100),p.get("offset",0),p.get("query",""),p.get("include_values",False))
+        graph=material_graph(obj,graph_space_for(obj,space))
+        if p.get("include_values") or p.get("offset") or p.get("query"):
+            return graph_detail(graph,p.get("limit",100),p.get("offset",0),p.get("query",""),all_ports=True)
+        return graph_meta(graph,min(p.get("limit",100),1000))
     if name=="set_graph_port":
-        import maxon
+        if p["space"]=="xpresso":return xpresso_write_port(doc,xpresso_tag(obj),p)
         graph=material_graph(obj,p["space"]);node=find_node(graph,p["node"])
         port=find_port(node,p["port"])
-        def write_port():
-            set_port(port,p["value"]);return {"updated":True,"value":graph_value(port.GetPortValue())}
-        return change(doc,obj,lambda:graph_transaction(graph,write_port))
+        return change(doc,obj,lambda:graph_transaction(graph,lambda:{"updated":True,"value":graph_write_input(port,p["value"],p.get("replace_connection",False))}))
     if name=="remove_graph_node":
         if p.get("confirm") is not True:raise ValueError("Explicit confirmation required")
+        if p["space"]=="xpresso":
+            tag=xpresso_tag(obj);node=xpresso_get_node(tag,p["node"])
+            xpresso_operator(node.GetOperatorID())
+            def remove_xpresso():
+                tag.GetNodeMaster().AddUndo();node.Remove();return {"removed":True}
+            return xpresso_edit(doc,tag,remove_xpresso)
         graph=material_graph(obj,p["space"]);node=find_node(graph,p["node"])
         return change(doc,obj,lambda:graph_transaction(graph,lambda:(node.Remove(),{"removed":True})[1]))
-    if name=="apply_xpresso_graph":
-        o=obj_only(p["id"]);val=float(p["value"])
-        if not math.isfinite(val):raise ValueError("Expected finite number")
-        def apply():
-            tag=c4d.BaseTag(c4d.Texpresso);tag.SetName(p["name"][:128]);o.InsertTag(tag);doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,tag)
-            master=tag.GetNodeMaster();root=master.GetRoot()
-            a=master.CreateNode(root,c4d.ID_OPERATOR_CONST,x=100,y=100);a[c4d.GV_CONST_VALUE]=val
-            b=master.CreateNode(root,c4d.ID_OPERATOR_RESULT,x=260,y=100)
-            if not a.GetOutPort(0).Connect(b.GetInPort(0)):raise RuntimeError("Could not connect XPresso operators")
-            return {"id":handle(tag),"nodes":2}
-        return change(doc,o,apply)
     if name=="remove_entity":
         if p.get("confirm") is not True:raise ValueError("Confirm the removal explicitly")
         if not isinstance(obj,(c4d.BaseObject,c4d.BaseTag,c4d.BaseMaterial,c4d.documents.LayerObject)):raise ValueError("Unsupported entity type")
         def remove():
             doc.AddUndo(c4d.UNDOTYPE_DELETEOBJ,obj);obj.Remove();HANDLE_MAP.pop(p["id"],None);return {"removed":True}
         return change(doc,None,remove)
-    if name=="set_transform":return change(doc,obj,lambda:(set_xform(obj_only(p["id"]),p),xform(obj))[1])
+    if name=="set_transform":return change(doc,obj,lambda:(set_xform(obj_only(p["id"]),p),xform(obj,p.get("space","local")))[1])
     if name=="set_parameters":
         def edit():
             if "name" in p:obj.SetName(p["name"][:128])
@@ -1581,9 +2980,30 @@ def dispatch(name,p):
             return {**meta(obj),"values":values}
         return change(doc,obj,edit)
     if name=="clone_entity":
-        o=obj_only(p["id"]);clone=o.GetClone();clone.SetName(p["name"][:128])
-        def insert_clone():
-            doc.InsertObject(clone,o.GetUp(),o);doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,clone);return meta(clone,o.GetUp(),0,"object")
+        o=obj;clone=o.GetClone()
+        if clone is None:raise RuntimeError("Could not clone entity")
+        clone.SetName(p["name"][:128])
+        if is_scripted(o):raise PermissionError("Cannot clone Python-bearing entity")
+        if isinstance(o,c4d.BaseObject):
+            # Cloning a scripted descendant/tag would introduce persistent code.
+            for child,_,_ in hierarchy(o.GetDown()):
+                if is_scripted(child) or any(is_scripted(t) for t in child.GetTags()):raise PermissionError("Cannot clone hierarchy containing Python-bearing entities")
+            if any(is_scripted(t) for t in o.GetTags()):raise PermissionError("Cannot clone object containing Python-bearing tags")
+            parent=obj_only(p["new_parent"]) if p.get("new_parent") else (None if "new_parent" in p else o.GetUp())
+            if parent is not None and is_scripted(parent):raise PermissionError("Cannot insert into Python-bearing parent")
+            def insert_clone():
+                if "new_parent" in p:doc.InsertObject(clone,parent);clone.SetMg(o.GetMg())
+                else:doc.InsertObject(clone,o.GetUp(),o)
+                doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,clone);return meta(clone,parent,0,"object")
+        elif isinstance(o,c4d.BaseMaterial):
+            if "new_parent" in p:raise ValueError("Material has no parent")
+            def insert_clone():
+                doc.InsertMaterial(clone,o);doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,clone);return meta(clone,kind="material")
+        elif isinstance(o,c4d.BaseTag):
+            if "new_parent" in p:raise ValueError("Tag clone stays on same object")
+            def insert_clone():
+                owner=o.GetObject();owner.InsertTag(clone,o);doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,clone);return meta(clone,owner,kind="tag")
+        else:raise ValueError("Expected object, material or tag")
         return change(doc,None,insert_clone)
     if name=="move_in_hierarchy":
         o=obj_only(p["id"]);parent=obj_only(p["parent"]) if p.get("parent") else None
@@ -1591,9 +3011,17 @@ def dispatch(name,p):
         while check:
             if check==o:raise ValueError("Cannot create cyclic hierarchy")
             check=check.GetUp()
+        if "before" in p and "after" in p:raise ValueError("Specify at most one before/after sibling")
+        sibling=obj_only(p.get("before",p.get("after"))) if ("before" in p or "after" in p) else None
+        if sibling is not None and (sibling==o or sibling.GetUp()!=parent):raise ValueError("Sibling must be different and have the requested parent")
         mat=o.GetMg()
         def move():
-            o.Remove();doc.InsertObject(o,parent);o.SetMg(mat);return meta(o,parent,0,"object")
+            o.Remove()
+            if sibling is not None:
+                if "before" in p:o.InsertBefore(sibling)
+                else:o.InsertAfter(sibling)
+            else:doc.InsertObject(o,parent)
+            o.SetMg(mat);return meta(o,parent,0,"object")
         return change(doc,o,move)
     if name=="set_entity_layer":
         layer=resolve(p["layer"]) if p.get("layer") else None
@@ -1629,6 +3057,7 @@ class Request(BaseHTTPRequestHandler):
             if name=="client_hello":return self.reply(200,{"ok":True,"result":{"session_id":INSTANCE}})
             if name not in TOOLS:raise ValueError("Unknown tool")
             validate(TOOLS[name]["inputSchema"],args)
+            require_profile(name,args)
             if TOOLS[name]["write"]:args.pop("request_id",None)
             if name in FAST:
                 try:return self.reply(200,{"ok":True,"result":FAST[name](args)})
@@ -1656,15 +3085,16 @@ class BridgeServer(ThreadingHTTPServer):
     allow_reuse_address=os.name!="nt"
 
 def start():
-    global HTTP,TOKEN,WRITE,INSTANCE,STARTED,LAST_UNDO,PYTHON_ENABLED,PYTHON_UNTIL
+    global HTTP,TOKEN,WRITE,INSTANCE,STARTED,LAST_UNDO,PYTHON_ENABLED,PYTHON_UNTIL,PERSISTENT_PYTHON
     if HTTP:return True
     STARTED=time.monotonic()
-    PYTHON_ENABLED=False;PYTHON_UNTIL=0.0;PYTHON_NAMESPACE.clear()
+    PYTHON_ENABLED=False;PERSISTENT_PYTHON=False;PYTHON_UNTIL=0.0;PYTHON_NAMESPACE.clear()
     with PYTHON_LOCK:PYTHON_JOBS.clear()
     TOKEN=secrets.token_urlsafe(32);WRITE=False;INSTANCE=uuid.uuid4().hex;HANDLE_MAP.clear();HANDLE_INDEX.clear();LAST_UNDO=None
     with LEDGER_LOCK:LEDGER.clear()
     with CLIENTS_LOCK:CLIENTS.clear()
     try:
+        profile_settings()
         HTTP=BridgeServer(("127.0.0.1",PORT),Request)
         connection_file()
         threading.Thread(target=HTTP.serve_forever,name="MooshMCP",daemon=True).start()
@@ -1677,8 +3107,8 @@ def start():
         print("[Moosh MCP] failed:",e);return False
 
 def stop():
-    global HTTP,TOKEN,WRITE,LAST_UNDO,PYTHON_ENABLED,PYTHON_UNTIL
-    WRITE=False;LAST_UNDO=None;TOKEN=None;PYTHON_ENABLED=False;PYTHON_UNTIL=0
+    global HTTP,TOKEN,WRITE,LAST_UNDO,PYTHON_ENABLED,PYTHON_UNTIL,PERSISTENT_PYTHON
+    WRITE=False;LAST_UNDO=None;TOKEN=None;PYTHON_ENABLED=False;PERSISTENT_PYTHON=False;PYTHON_UNTIL=0
     PYTHON_NAMESPACE.clear()
     while True:
         try:
@@ -1726,6 +3156,9 @@ class TestRenders:
         for engine in engines:self.todo+=[(engine,"start_render",{**size,"format":"exr","bit_depth":32,"passes":passes},1),(engine,"start_queued_render",{**size,"start":0,"end":1,"passes":passes,"separate_passes":True},2)]
         self.todo+=[("STANDARD","start_render",{**size,"format":kind,**more},1) for kind,more in (("tif",{"bit_depth":16,"alpha":True}),("jpg",{}))]
         self.todo.append(("STANDARD","start_queued_render",{**size,"format":"mp4","start":0,"end":9},10))
+        # A third-party engine is tested only with its live registered ID, never a hard-coded guess.
+        octane=octane_renderer_id(doc)
+        if octane is not None:self.todo.append((octane,"start_render",{**size,"format":"png"},1))
     def step(self):
         """Called by the timer; False when everything is done."""
         if self.job:
@@ -1736,7 +3169,7 @@ class TestRenders:
             self.job=None
         elif self.todo:
             engine,mode,args,frames=self.current=self.todo.pop(0)
-            self.doc.GetActiveRenderData()[c4d.RDATA_RENDERENGINE]=getattr(c4d,"RDATA_RENDERENGINE_"+engine)
+            self.doc.GetActiveRenderData()[c4d.RDATA_RENDERENGINE]=engine if isinstance(engine,int) else getattr(c4d,"RDATA_RENDERENGINE_"+engine)
             try:self.job=begin_render(self.doc,args,mode)["job_id"]
             except Exception as exc:self.save({"error":f"{type(exc).__name__}: {exc}"},False)
         else:self.save(None,True);return False
@@ -1781,16 +3214,34 @@ def set_write(on):
     """Turning edits on always asks the person at the computer."""
     global WRITE
     if on and not WRITE:WRITE=bool(c4d.gui.QuestionDialog("Allow the authenticated local MCP client to edit this Cinema 4D session? Changes can affect active projects. You can disable this at any time."))
-    elif not on:WRITE=False
+    elif not on:
+        WRITE=False
+        set_python(False)
     print("[Moosh MCP] write access",WRITE)
     return WRITE
 def set_python(on):
-    global PYTHON_ENABLED,PYTHON_UNTIL
+    global PYTHON_ENABLED,PYTHON_UNTIL,PERSISTENT_PYTHON
     if on and not PYTHON_ENABLED:
+        if "exec_python" not in permitted_tools():raise PermissionError("Full Python is not available in this tool profile")
         PYTHON_ENABLED=bool(c4d.gui.QuestionDialog("Enable FULL Python Console until Cinema 4D closes? Any authenticated local MCP client can execute Python as Cinema 4D, read/write files accessible to your account, and run application commands. Only enable for a trusted client. Stop the bridge or toggle Full Python Console again to disable."))
-    elif not on:PYTHON_ENABLED=False;PYTHON_UNTIL=0.0;PYTHON_NAMESPACE.clear()
+    elif not on:PYTHON_ENABLED=False;PERSISTENT_PYTHON=False;PYTHON_UNTIL=0.0;PYTHON_NAMESPACE.clear()
     print("[Moosh MCP] Full Python Console",PYTHON_ENABLED)
     return PYTHON_ENABLED
+def set_persistent_python(on):
+    global PERSISTENT_PYTHON
+    if not on:
+        PERSISTENT_PYTHON=False
+        return False
+    if not HTTP or PROFILE!="all" or not WRITE or not python_enabled():
+        raise PermissionError("Start the bridge with All tools, Edit scene and Full Python enabled first")
+    if not PERSISTENT_PYTHON:
+        PERSISTENT_PYTHON=bool(c4d.gui.QuestionDialog(
+            "Allow typed creation/editing of Python-bearing scene nodes until this Cinema 4D session ends? "
+            "These scripts can execute automatically during evaluation, rendering or reopening the saved .c4d file, "
+            "including on another person's computer, and can access files and the network. "
+            "They remain in the scene even after you turn off bridge permission. "
+            "Enable only for a trusted client and project."))
+    return persistent_python_enabled()
 class ToggleWrite(c4d.plugins.CommandData):
     def Execute(self,doc):
         if not HTTP:return False
@@ -1844,6 +3295,16 @@ def updater(*args):
     except (ValueError,IndexError):raise RuntimeError("The updater gave no answer: "+r.stderr.strip()[-300:]) from None
     if "error" in answer:raise RuntimeError(answer["error"])
     return answer
+def client_config(action,name):
+    import subprocess
+    source=json.loads((Path(__file__).parent/"source.json").read_text(encoding="utf-8"))
+    script=Path(source["root"])/"client_config.py"
+    env={k:v for k,v in os.environ.items() if not k.startswith("PYTHON")}
+    result=subprocess.run([source["python"],str(script),action,name,"--python",source["python"]],cwd=source["root"],env=env,stdin=subprocess.DEVNULL,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=30,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+    try:answer=json.loads(result.stdout)
+    except ValueError:raise RuntimeError("Client configuration helper did not respond") from None
+    if "error" in answer:raise RuntimeError(answer["error"])
+    return answer
 def update_view(info):
     if not info["available"]:return "current",f"Version {info['current']} is up to date"
     if info["blocked"]:return "blocked",f"Version {info['latest']} is available. {info['blocked']}."
@@ -1873,7 +3334,7 @@ def update_question(info):
     return f"Install Moosh MCP {info['latest']} (now {info['current']}, commit {info['commit'][:10]})?\n\n"+"\n".join("- "+n for n in notes)+"\n\nIt is tested first and the current version is backed up. Cinema 4D must be restarted afterwards."
 
 class Panel(c4d.gui.GeDialog):
-    STATUS,TOGGLE,ACCESS,CLIENTS_BOX,JOBS_BOX,LOG_BOX,STOP_RENDER,PREVIEWS,UPDATE_TEXT,UPDATE_BUTTON,UPDATE_DAILY=range(1001,1012)
+    STATUS,TOGGLE,ACCESS,CLIENTS_BOX,JOBS_BOX,LOG_BOX,STOP_RENDER,PREVIEWS,UPDATE_TEXT,UPDATE_BUTTON,UPDATE_DAILY,PROFILE_SELECT,CLIENT_SELECT,CLIENT_ADD,CLIENT_COPY,CLIENT_REMOVE,PERSISTENT_ACCESS=range(1001,1018)
     LEVELS=("Read only","Edit scene","Edit scene + full Python")
     def CreateLayout(self):
         self.SetTitle("Moosh MCP")
@@ -1889,6 +3350,20 @@ class Panel(c4d.gui.GeDialog):
         self.AddButton(self.STOP_RENDER,left,110,name="Stop render")
         self.AddButton(self.PREVIEWS,left,130,name="Show previews")
         self.GroupEnd()
+        self.AddCheckbox(self.PERSISTENT_ACCESS,left,330,0,"Allow Python-bearing scene nodes (session)")
+        self.GroupBegin(0,fit,2,1)
+        self.AddStaticText(0,left,name="Tool profile")
+        self.AddComboBox(self.PROFILE_SELECT,fit,230)
+        for i,label in enumerate(PROFILE_LABELS):self.AddChild(self.PROFILE_SELECT,i,label)
+        self.GroupEnd()
+        self.GroupBegin(0,fit,5,1)
+        self.AddStaticText(0,left,name="MCP client")
+        self.AddComboBox(self.CLIENT_SELECT,fit,150)
+        for i,label in enumerate(("Codex","Claude Code","Claude Desktop")):self.AddChild(self.CLIENT_SELECT,i,label)
+        self.AddButton(self.CLIENT_ADD,left,90,name="Install...")
+        self.AddButton(self.CLIENT_COPY,left,90,name="Copy config")
+        self.AddButton(self.CLIENT_REMOVE,left,90,name="Remove...")
+        self.GroupEnd()
         style=c4d.DR_MULTILINE_READONLY|c4d.DR_MULTILINE_MONOSPACED
         for box,title,height in ((self.CLIENTS_BOX,"Connected clients",36),(self.JOBS_BOX,"Jobs",80),(self.LOG_BOX,"Activity",120)):
             self.AddStaticText(0,fit,name=title)
@@ -1902,6 +3377,8 @@ class Panel(c4d.gui.GeDialog):
         return True
     def InitValues(self):
         self.SetBool(self.UPDATE_DAILY,update_settings()["daily"])
+        if not HTTP:profile_settings()
+        self.SetInt32(self.CLIENT_SELECT,0)
         self.refresh();self.SetTimer(500);return True
     def Timer(self,msg):
         self.refresh()
@@ -1915,6 +3392,9 @@ class Panel(c4d.gui.GeDialog):
             self.show(box,text,lambda v,b=box:self.SetString(b,v))
         self.show(self.TOGGLE,"Stop" if HTTP else "Start",lambda v:self.SetString(self.TOGGLE,v))
         self.show(self.ACCESS,2 if PYTHON_ENABLED else int(WRITE),lambda v:self.SetInt32(self.ACCESS,v))
+        self.show(self.PROFILE_SELECT,PROFILE_NAMES.index(PROFILE),lambda v:self.SetInt32(self.PROFILE_SELECT,v))
+        self.show(self.PERSISTENT_ACCESS,persistent_python_enabled(),lambda v:self.SetBool(self.PERSISTENT_ACCESS,v))
+        self.show("persistent enabled",bool(HTTP and WRITE and python_enabled() and PROFILE=="all"),lambda v:self.Enable(self.PERSISTENT_ACCESS,v))
         self.show(self.UPDATE_TEXT,UPDATE["text"],lambda v:self.SetString(self.UPDATE_TEXT,v))
         self.show(self.UPDATE_BUTTON,"Update..." if UPDATE["state"]=="available" else "Check for updates",lambda v:self.SetString(self.UPDATE_BUTTON,v))
         self.show("update enabled",UPDATE["state"] not in ("checking","updating","updated"),lambda v:self.Enable(self.UPDATE_BUTTON,v))
@@ -1933,6 +3413,25 @@ class Panel(c4d.gui.GeDialog):
                 elif not WRITE:set_write(True)
                 if level==2 and WRITE:set_python(True)
                 self.shown.pop(self.ACCESS,None)
+            elif mid==self.PERSISTENT_ACCESS:
+                set_persistent_python(self.GetBool(self.PERSISTENT_ACCESS))
+                self.shown.pop(self.PERSISTENT_ACCESS,None)
+            elif mid==self.PROFILE_SELECT:
+                selected=PROFILE_NAMES[self.GetInt32(self.PROFILE_SELECT)]
+                if selected!=PROFILE:
+                    profile_settings(selected)
+                    self.shown.pop(self.PROFILE_SELECT,None)
+                    c4d.gui.MessageDialog("Tool profile changed. Edit and Full Python access are now off. Reconnect clients that cache their tool list.")
+            elif mid in (self.CLIENT_ADD,self.CLIENT_COPY,self.CLIENT_REMOVE):
+                name=("codex","claude-code","claude-desktop")[self.GetInt32(self.CLIENT_SELECT)]
+                action={self.CLIENT_ADD:"install",self.CLIENT_COPY:"copy",self.CLIENT_REMOVE:"remove"}[mid]
+                if action=="copy":
+                    answer=client_config(action,name);c4d.CopyStringToClipboard(answer["text"])
+                    c4d.gui.MessageDialog("Moosh MCP configuration copied. It contains no session token.")
+                else:
+                    preview=client_config("preview",name)
+                    if c4d.gui.QuestionDialog(f"{action.capitalize()} Moosh MCP for {name}?\n\n{preview['path']}\n\nOnly the Moosh MCP entry is changed and the previous configuration is backed up. Reopen the client afterwards."):
+                        answer=client_config(action,name);c4d.gui.MessageDialog(answer["message"])
             elif mid==self.STOP_RENDER and self.running_render():stop_owned_render(self.running_render())
             elif mid==self.UPDATE_DAILY:update_settings(daily=bool(self.GetBool(self.UPDATE_DAILY)))
             elif mid==self.UPDATE_BUTTON:
@@ -2015,6 +3514,7 @@ class SelfTest(c4d.plugins.CommandData):
             call("remove_entity",{"id":ph,"confirm":True})
             call("undo",{})
             call("search_assets",{"query":"cube","limit":2})
+            call("search_assets",{"query":"", "asset_type":"material","limit":2,"semantic":True})
             call("list_graph_node_assets",{"query":"color","limit":2})
             import tempfile
             with tempfile.TemporaryDirectory(prefix="moosh-mcp-selftest-") as folder:
@@ -2027,12 +3527,19 @@ class SelfTest(c4d.plugins.CommandData):
                         call("close_document",{"id":loaded["id"]})
                     call("merge_scene_file",{"path":filename,"trusted":True})
             if cube:
-                call("apply_xpresso_graph",{"id":cube["id"],"name":"TEST XPresso","value":2})
+                xp=call("apply_xpresso_graph",{"id":cube["id"],"name":"TEST XPresso","value":2})
+                call("list_xpresso_operators",{"query":"CONST","limit":5})
+                if xp:
+                    call("get_graph_spaces",{"id":cube["id"],"details":True})
+                    call("list_graph_nodes",{"id":xp["id"],"space":"xpresso","include_values":True})
+                    call("apply_xpresso_graph",{"id":cube["id"],"tag":xp["id"],"nodes":[{"key":"a","operator":"CONST"},{"key":"b","operator":"RESULT"}],"connections":[{"from":"a","out":"#0","to":"b","in":"#0"}]})
             gm=call("apply_node_material_graph",{"name":"TEST Nodes","engine":"standard","nodes":[{"key":"extra","asset_id":"net.maxon.pattern.node.effect.blend"}]})
             if gm:
                 call("list_graph_nodes",{"id":gm["id"],"space":gm["space"]})
                 extra=[n for n in gm["nodes"] if n["asset_id"]=="net.maxon.pattern.node.effect.blend"]
                 if extra:call("remove_graph_node",{"id":gm["id"],"space":gm["space"],"node":extra[0]["path"],"confirm":True})
+                call("apply_node_material_graph",{"id":gm["id"],"nodes":[{"key":"new_blend","asset_id":"net.maxon.pattern.node.effect.blend"}]})
+                call("list_graph_nodes",{"id":gm["id"],"space":gm["space"],"include_values":True})
             # Every advertised kind must exist, so a wrong constant cannot go unnoticed.
             for kind in KINDS:
                 made=call("create_entity",{"kind":kind,"name":"TEST "+kind,**({"points":[[0,0,0],[0,100,0],[50,150,0]],"closed":True} if kind=="spline" else {})})
@@ -2042,6 +3549,7 @@ class SelfTest(c4d.plugins.CommandData):
             def refuse(label,name,args,words):
                 try:dispatch(name,args);expect(label,False,"was accepted")
                 except Exception as ex:expect(label,words in str(ex),str(ex))
+            refuse("publication requires explicit approval","publish_asset",{"id":"unused","name":"TEST declined","confirm":False,"user_created":True},"Explicit user approval")
             built=call("apply_edits",{"calls":[
                 {"name":"create_entity","arguments":{"kind":"cloner","name":"TEST Cloner"}},
                 {"name":"create_entity","arguments":{"kind":"sphere","name":"TEST Clone Source","parent":"$0.id","values":{"PRIM_SPHERE_RAD":25,"PRIM_SPHERE_SUB":12}}},
@@ -2072,11 +3580,14 @@ class SelfTest(c4d.plugins.CommandData):
                     "values":{"standardmaterial":{core+"standardmaterial.refl_roughness":0.33}},
                     "connections":[{"from":"tex","out":core+"texturesampler.outcolor","to":"standardmaterial","in":core+"standardmaterial.base_color"}]})
                 if rs:
+                    neutral=call("set_material_surface",{"id":rs["id"],"roughness":0.42})
+                    if neutral:expect("neutral Redshift surface roughness",neutral.get("updated") and abs(neutral["applied"]["roughness"]["value"]-0.42)<0.0001,neutral)
                     found=call("inspect_material",{"id":rs["id"]})
                     if found:
                         ports=[p for g in found["graphs"] for n in g["nodes"] for p in n["inputs"]]
-                        expect("redshift value read back",any(p["port"].endswith("refl_roughness") and isinstance(p.get("value"),float) and abs(p["value"]-0.33)<1e-4 for p in ports),ports)
+                        expect("redshift value read back",any(p["port"].endswith("refl_roughness") and isinstance(p.get("value"),float) and abs(p["value"]-(0.42 if neutral and neutral.get("updated") else 0.33))<1e-4 for p in ports),ports)
                         expect("redshift wire read back",any(p["port"].endswith("base_color") and p.get("from") for p in ports),ports)
+            call("get_renderer_capabilities",{})
             call("get_scene_summary",{})
             call("list_textures",{})
             page=call("list_entities",{"kind":"objects","limit":2,"query":"test"})
@@ -2088,6 +3599,7 @@ class SelfTest(c4d.plugins.CommandData):
                 call("send_modeling_command",{"id":cube["id"],"command":"make_editable","name":"TEST Editable"})
                 call("call_command",{"command":"frame_all"})
             self.pipeline(test,call,expect,refuse)
+            self.scene_parity(test,call,expect,refuse)
             # Internal-only console smoke test while HTTP is stopped.
             PYTHON_ENABLED=True;PYTHON_UNTIL=time.monotonic()+30
             jid=enqueue_python("print('Moosh Cinema 4D console OK'); result = {'version': c4d.GetC4DVersion(), 'document': doc.GetDocumentName()}")["job_id"]
@@ -2106,7 +3618,19 @@ class SelfTest(c4d.plugins.CommandData):
             testdir=STATE_DIR/"self-test-renders"
             testdir.mkdir(exist_ok=True)
             TEST_RENDER=TestRenders(testdir)
-            call("get_render_status",{})
+            queue_check=call("get_render_status",{})
+            if queue_check is not None:
+                results.append({"tool":"render queue monitoring metadata","ok":all(k in queue_check for k in ("queue_jobs","external","editor","manual_render"))})
+            # Exercise the editor camera approximation on a detached clone. This changes only
+            # the temporary snapshot; the real viewport and its scene camera stay untouched.
+            try:
+                d=active();ctx=viewport_context(d);bd=d.GetActiveBaseDraw()
+                original_camera=bd.GetSceneCamera(d);clone=d.GetClone()
+                rect=set_snapshot_editor_camera(d,clone)
+                ok=(not ctx.get("editor_context_unavailable") and ctx.get("has_editor_overlays") is False
+                    and "cr" in rect and bd.GetSceneCamera(d)==original_camera)
+                results.append({"tool":"editor camera snapshot","ok":ok})
+            except Exception as exc:results.append({"tool":"editor camera snapshot","ok":False,"error":f"{type(exc).__name__}: {exc}"})
             call("run_batch",{"calls":[{"name":"get_document_settings","arguments":{}},{"name":"get_selection","arguments":{}}]})
         except Exception as ex:
             import traceback
@@ -2127,6 +3651,60 @@ class SelfTest(c4d.plugins.CommandData):
         for r in results:
             if not r["ok"]:print("[Moosh MCP] failed:",json.dumps(r)[:600])
         return True
+    def scene_parity(self,test,call,expect,refuse):
+        """Additional native SDK validation on the throw-away self-test document."""
+        group=call("create_entity",{"kind":"null","name":"TEST Parity Parent","position":[10,0,0]})
+        if not group:return
+        box=call("create_entity",{"kind":"cube","name":"TEST Parity Cube","parent":group["id"],"position":[5,0,0]})
+        if not box:return
+        bid=box["id"]
+        world=call("get_transform",{"id":bid,"space":"global"})
+        expect("global position",world and abs(world["position"][0]-15)<0.001,world)
+        moved=call("set_transform",{"id":bid,"space":"global","position":[20,0,0]})
+        expect("set global position",moved and abs(moved["position"][0]-20)<0.001,moved)
+        call("animate_parameter",{"id":bid,"channel":"position.x","keys":[{"frame":0,"value":0,"easing":"linear"},{"frame":10,"value":10}]})
+        time=test.GetTime()
+        samples=call("get_transform",{"id":bid,"frames":[0,10],"space":"global"})
+        expect("sample transform clone",samples and [round(x["position"][0]) for x in samples["samples"]]==[10,20] and test.GetTime()==time,samples)
+        camera=call("create_entity",{"kind":"camera","name":"TEST Parity Cam"})
+        tag=call("create_entity",{"kind":"tag","type_symbol":"Ttargetexpression","name":"TEST Target","parent":camera["id"],"values":{"1001":bid}}) if camera else None
+        mat=call("create_entity",{"kind":"material","name":"TEST Parity Mat"})
+        if mat:
+            shader=call("create_entity",{"kind":"shader","type_symbol":"Xbitmap","name":"TEST Bitmap","parent":mat["id"]})
+            if shader:call("set_parameters",{"id":mat["id"],"values":{"MATERIAL_COLOR_SHADER":shader["id"]}})
+        if tag and mat:
+            call("set_selection",{"ids":[bid,tag["id"],mat["id"]],"all_types":True})
+            sel=call("get_selection",{"detailed":True})
+            expect("mixed selection",sel and tag["id"] in [t["id"] for t in sel["tags"]] and mat["id"] in [m["id"] for m in sel["materials"]],sel)
+        rd=call("create_render_data",{"name":"TEST Parity RD","width":320,"height":180,"activate":False})
+        if camera and rd:
+            take=call("create_take",{"name":"TEST Parity Take","camera":camera["id"],"render_data":rd["id"]})
+            if take:
+                result=call("set_take_override",{"id":bid,"take_id":take["id"],"parameter":"PRIM_CUBE_LEN","value":[30,40,50]})
+                expect("generic take override",result and result["value"]==[30.0,40.0,50.0],result)
+                expect("take camera/data",take["camera"]==camera["id"] and take["render_data"]==rd["id"],take)
+        user=call("add_user_data",{"name":"TEST Range","kind":"float","id":bid,"minimum":0,"maximum":100,"step":1,"value":50})
+        expect("user data initial value",user and user["value"]==50,user)
+        sp=call("create_entity",{"kind":"spline","name":"TEST Multi Spline","points":[[0,0,0],[10,0,0],[0,0,5],[10,0,5]],"segments":[{"count":2},{"count":2}]})
+        if sp:
+            geometry=call("get_mesh",{"id":sp["id"],"include_geometry":True})
+            expect("spline segments",geometry and len(geometry["segment_info"])==2,geometry)
+            split=call("send_modeling_command",{"id":sp["id"],"command":"explode_segments"})
+            expect("spline explode preserves original",split and len(split["created"])==2 and alive(resolve(sp["id"])),split)
+        poly=c4d.PolygonObject(3,1);poly.SetName("TEST Topology")
+        poly.SetAllPoints([c4d.Vector(0),c4d.Vector(10,0,0),c4d.Vector(0,10,0)])
+        poly.SetPolygon(0,c4d.CPolygon(0,1,2));test.InsertObject(poly);poly.Message(c4d.MSG_UPDATE)
+        ph=handle(poly)
+        refuse("topology confirmation","set_mesh",{"id":ph,"vertices":[[0,0,0],[10,0,0],[0,10,0],[10,10,0]],"faces":[[0,1,2],[2,1,3]]},"topology_confirm")
+        resized=call("set_mesh",{"id":ph,"vertices":[[0,0,0],[10,0,0],[0,10,0],[10,10,0]],"faces":[[0,1,2],[2,1,3]],"topology_confirm":True})
+        if resized:
+            expect("mesh topology resized",resized["points"]==4 and resized["polygons"]==2,resized)
+            edges=call("get_mesh",{"id":resized["id"],"edges":True})
+            if edges:
+                shared=next((e for e in edges["edges"] if len(e["indices"])==2),None)
+                if shared:
+                    selected=call("set_mesh_selection",{"id":resized["id"],"kind":"edges","indices":[shared["index"]],"edge_index_space":"unique"})
+                    expect("shared edge both sides",selected and selected["selected_occurrences"]==2,selected)
     def pipeline(self,test,call,expect,refuse):
         """Animation, modeling, file formats and render passes."""
         import tempfile

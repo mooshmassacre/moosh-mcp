@@ -132,6 +132,7 @@
     "reset_scene": "document",
     "search_assets": "assets",
     "insert_asset": "assets",
+    "publish_asset": "bridge",
     "list_graph_node_assets": "node_graphs",
     "export_scene": "bridge",
     "start_render": "rendering",
@@ -145,10 +146,12 @@
     "set_take_override": "shot_setup",
     "send_modeling_command": "modeling",
     "apply_node_material_graph": "node_graphs",
+    "list_xpresso_operators": "bridge",
     "apply_xpresso_graph": "node_graphs",
     "set_graph_port": "node_graphs",
     "remove_graph_node": "node_graphs",
     "exec_python": "system",
+    "get_renderer_capabilities": "bridge",
     "get_python_status": "bridge"
   },
   "pending": {}
