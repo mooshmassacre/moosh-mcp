@@ -46,4 +46,27 @@ class RenderSize(unittest.TestCase):
         for p in({},{"width":600,"height":600}):
             self.fill(self.rd,960.0,960.0);self.p.set_output_size(self.rd,p,preview=True,editor_size=(1786,1237));self.assertEqual(self.film(),1.0)
 
+class CurrentView(unittest.TestCase):
+    """Cinema 4D refreshes the safe frame and the view matrix only when it redraws, so right after an
+    edit both still describe the state before it."""
+    MEASURED=((1920,1080,(0,116,1786,1122)),(1000,1000,(274,0,1513,1237)),(1440,1238,(173,0,1614,1237)),(1787,1238,(0,0,1786,1237)),
+        (1080,1350,(398,0,1389,1237)),(4000,500,(0,507,1786,731)),(300,2000,(801,0,986,1237)),(1080,1920,(545,0,1242,1237)),(2390,1000,(0,245,1786,993)))
+    def setUp(self):
+        self.p,self.c4d=load();self.doc=self.c4d.document;self.rect=dict(cl=0,ct=0,cr=1786,cb=1237);self.stale=dict(cl=1,ct=2,cr=3,cb=4)
+        self.cam=mock.Mock(GetName=lambda:"Cam",GetMg=lambda:"new place")
+        view=mock.Mock(GetSceneCamera=lambda doc:self.cam,GetFrame=lambda:self.rect,GetSafeFrame=lambda:self.stale,GetName=lambda:"Perspective",GetProjection=lambda:0,GetMg=lambda:"old place")
+        self.doc.GetActiveBaseDraw=lambda:view
+    def look(self,aspect=1.0):
+        self.doc.rd[self.c4d.RDATA_FILMASPECT]=aspect
+        with mock.patch.object(self.p,"json_value",lambda v:v),mock.patch.object(self.p,"view_matrix",lambda cam:cam.GetMg(),create=True):return self.p.viewport_context(self.doc)
+    def test_the_frame_is_the_one_cinema_4d_draws_next(self):
+        for w,h,frame in self.MEASURED:
+            with self.subTest(size=(w,h)):self.assertEqual(tuple(self.look(w/h)["safe_frame"][k] for k in("cl","ct","cr","cb")),frame)
+    def test_a_panel_that_does_not_start_at_zero_moves_the_frame_along(self):
+        self.rect=dict(cl=10,ct=20,cr=1796,cb=1257);self.assertEqual(self.look(1.0)["safe_frame"],dict(cl=284,ct=20,cr=1523,cb=1257))
+    def test_without_a_panel_the_reading_is_passed_on(self):
+        self.rect=dict(cl=0,ct=0,cr=0,cb=0);self.assertEqual(self.look()["safe_frame"],self.stale)
+    def test_the_camera_place_is_read_from_the_camera(self):
+        self.assertEqual(self.look()["editor_camera_matrix"],"new place")
+
 if __name__=="__main__":unittest.main()

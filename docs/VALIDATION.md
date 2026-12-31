@@ -24,6 +24,7 @@ Offline and live tests are separate gates. Registration of a renderer alone is n
 - Batches: change several node materials and objects in one `apply_edits` whose last edit fails; everything must be as before. Then without the failure; one Undo must restore everything.
 - Fur and studio: `create_fur` on a mesh with `exclude`, then `create_studio`; one Undo each must restore the scene. Render a gray sphere of size 10 and 1000 in the studio; the pixels must be equal.
 - Render size: set 960 x 960 on a new scene; the viewport frame must be square and show what the render shows, also with a vertical camera fit. One Undo must restore size and film aspect.
+- Viewport details: change the render size or move the active camera and call `capture_viewport` with `view=editor` at once; `safe_frame` and `editor_camera_matrix` must already show the new state, and be the same a second later.
 - Saving: save a new project, edit it, save again without a path and close it; Cinema 4D must not ask about unsaved changes, and the file must hold the last edit. Undo after a save must count as unsaved.
 - Color: give a plane an emission of `screen:#FF5A1F`; the rendered pixel must be 255, 90, 31 under ACES, and the same for `#FF5A1F` with the neutral view.
 - Draft and clay: render the same frame with `quality=draft` and with `clay=true`; the scene's lights and render settings must be unchanged.

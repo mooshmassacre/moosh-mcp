@@ -4,7 +4,7 @@ import collections, difflib, hashlib, json, os, re, shutil, sys, time, uuid, que
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION="0.12.1"
+VERSION="0.12.2"
 PORT=5577
 # Private development IDs; obtain registered Plugin IDs before public distribution.
 TIMER_ID=1069781
@@ -2186,6 +2186,19 @@ def preview_root():
     for view in sorted(root.glob("view-*.png"),key=lambda f:f.stat().st_mtime,reverse=True)[20:]:view.unlink(missing_ok=True)
     return root
 
+def current_safe_frame(frame,aspect):
+    """The part of a view that is rendered. BaseDraw.GetSafeFrame() still describes the previous size until
+    Cinema 4D redraws, which can take long; this is the same rectangle, to the pixel, without waiting."""
+    width,height=frame["cr"]-frame["cl"]+1,frame["cb"]-frame["ct"]+1
+    w,h=min(width,height*aspect),min(height,width/aspect);x,y=(width-w)/2,(height-h)/2
+    first=lambda v:math.ceil(v-.5);last=lambda v:math.floor(v+.5)
+    return {"cl":frame["cl"]+first(x),"ct":frame["ct"]+first(y),"cr":min(frame["cr"],frame["cl"]+last(x+w)),"cb":min(frame["cb"],frame["ct"]+last(y+h))}
+def view_matrix(camera):
+    """Where a view through this camera is now, without scale. BaseDraw.GetMg() waits for the next redraw as well."""
+    out=c4d.Matrix();node=camera
+    while node is not None:
+        m=node.GetMl();out=c4d.Matrix(c4d.Vector(),m.v1.GetNormalized(),m.v2.GetNormalized(),m.v3.GetNormalized())*out;node=node.GetUp()
+    out.off=camera.GetMg().off;return out
 def viewport_context(doc):
     """Describe the actual active editor view, without touching it or copying desktop pixels."""
     out={"kind":"hardware_render_approximation","has_editor_overlays":False,
@@ -2193,9 +2206,10 @@ def viewport_context(doc):
     try:
         bd=doc.GetActiveBaseDraw();cam=bd.GetSceneCamera(doc)
         if cam is None:cam=bd.GetEditorCamera()
+        frame=bd.GetFrame();aspect=doc.GetActiveRenderData()[c4d.RDATA_FILMASPECT] or 0
         out.update(editor_view=bd.GetName(),editor_camera=cam.GetName() if cam else None,
-                   editor_frame=bd.GetFrame(),safe_frame=bd.GetSafeFrame(),projection=bd.GetProjection(),
-                   editor_camera_matrix=json_value(bd.GetMg()))
+                   editor_frame=frame,safe_frame=current_safe_frame(frame,aspect) if aspect>0 and frame["cr"]>frame["cl"] else bd.GetSafeFrame(),
+                   projection=bd.GetProjection(),editor_camera_matrix=json_value(view_matrix(cam) if cam else bd.GetMg()))
     except Exception:out["editor_context_unavailable"]=True
     return out
 
