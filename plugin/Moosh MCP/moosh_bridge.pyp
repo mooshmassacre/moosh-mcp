@@ -4,7 +4,7 @@ import collections, difflib, hashlib, json, os, re, shutil, sys, time, uuid, que
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION="0.12.0"
+VERSION="0.12.1"
 PORT=5577
 # Private development IDs; obtain registered Plugin IDs before public distribution.
 TIMER_ID=1069781
@@ -2220,6 +2220,29 @@ def set_snapshot_editor_camera(source,snapshot):
     return bd.GetFrame()
 
 PREVIEW_MAX=1024
+def set_render_size(rd,p):
+    """Change width or height, and the film aspect with them, as Cinema 4D's own dialog does.
+    The viewport frame follows the film aspect, and so does a render through a camera with a vertical fit."""
+    if "width" not in p and "height" not in p:return
+    if "width" in p:rd[c4d.RDATA_XRES]=p["width"]
+    if "height" in p:rd[c4d.RDATA_YRES]=p["height"]
+    rd[c4d.RDATA_FILMASPECT]=rd[c4d.RDATA_XRES]*(rd[c4d.RDATA_PIXELASPECT] or 1.0)/max(1,rd[c4d.RDATA_YRES])
+def set_output_size(rd,p,preview=False,editor_size=None,even=False):
+    """Size of one render, on its snapshot. Without a size of its own it keeps the scene's film aspect."""
+    if preview:
+        w,h=editor_size or (max(1,rd[c4d.RDATA_XRES]),max(1,rd[c4d.RDATA_YRES]))
+        if "width" not in p and "height" not in p:scale=min(1.0,768/max(w,h));w,h=w*scale,h*scale   # keep the scene's framing
+        else:w,h=p.get("width",p.get("height",0)*w/h),p.get("height",p.get("width",0)*h/w)
+        w,h=preview_size(w,h)
+        # The editor view is framed by the scene's film aspect, whatever the size of the panel.
+        if editor_size or not("width" in p and "height" in p):rd[c4d.RDATA_XRES],rd[c4d.RDATA_YRES]=w,h
+        else:set_render_size(rd,{"width":w,"height":h})
+        return
+    set_render_size(rd,p)
+    if even:   # H.264 needs even sizes
+        w,h=(max(16,int(rd[side])//2*2) for side in (c4d.RDATA_XRES,c4d.RDATA_YRES))
+        if "width" in p or "height" in p:set_render_size(rd,{"width":w,"height":h})
+        else:rd[c4d.RDATA_XRES],rd[c4d.RDATA_YRES]=w,h
 def preview_size(width,height):
     """Fit a preview into the size limit without changing its proportions."""
     scale=min(1.0,PREVIEW_MAX/max(width,height))
@@ -2282,15 +2305,7 @@ def begin_render(doc,p,mode):
             engine="REDSHIFT"
         if engine:rd[c4d.RDATA_RENDERENGINE]=getattr(c4d,"RDATA_RENDERENGINE_"+engine)
         if mode=="capture_viewport":hide_editor_drawings(rd)
-        w,h=editor_size or (max(1,rd[c4d.RDATA_XRES]),max(1,rd[c4d.RDATA_YRES]))
-        if "width" not in p and "height" not in p:scale=min(1.0,768/max(w,h));w,h=w*scale,h*scale   # keep the scene's framing
-        else:w,h=p.get("width",p.get("height",0)*w/h),p.get("height",p.get("width",0)*h/w)
-        rd[c4d.RDATA_XRES],rd[c4d.RDATA_YRES]=preview_size(w,h)
-    else:
-        if "width" in p:rd[c4d.RDATA_XRES]=p["width"]
-        if "height" in p:rd[c4d.RDATA_YRES]=p["height"]
-        if kind=="mp4":   # H.264 needs even sizes
-            for side in (c4d.RDATA_XRES,c4d.RDATA_YRES):rd[side]=max(16,int(rd[side])//2*2)
+    set_output_size(rd,p,preview,editor_size,even=kind=="mp4")
     if p.get("clay"):
         rd[c4d.RDATA_RENDERENGINE]=c4d.RDATA_RENDERENGINE_REDSHIFT;set_clay(snap,rd)
     if p.get("quality")=="draft":set_draft(rd)
@@ -3124,8 +3139,7 @@ def dispatch(name,p):
             if "frame" in p:doc.SetTime(c4d.BaseTime(p["frame"],fps))
             if "width" in p or "height" in p:
                 doc.AddUndo(c4d.UNDOTYPE_CHANGE,rd)
-                if "width" in p:rd[c4d.RDATA_XRES]=p["width"]
-                if "height" in p:rd[c4d.RDATA_YRES]=p["height"]
+                set_render_size(rd,p)
             if "render_engine" in p:
                 doc.AddUndo(c4d.UNDOTYPE_CHANGE,rd);set_renderer_id(doc,rd,engine)
             return {"updated":True,"settings":document_view(doc)}
@@ -3207,8 +3221,7 @@ def dispatch(name,p):
         def insert_rd():
             if not update:
                 rd.SetName(p["name"][:128]);doc.InsertRenderData(rd);doc.AddUndo(c4d.UNDOTYPE_NEWOBJ,rd)
-            if "width" in p:rd[c4d.RDATA_XRES]=p["width"]
-            if "height" in p:rd[c4d.RDATA_YRES]=p["height"]
+            set_render_size(rd,p)
             if engine is not None:set_renderer_id(doc,rd,engine)
             if "start" in p or "end" in p:
                 rd[c4d.RDATA_FRAMESEQUENCE]=c4d.RDATA_FRAMESEQUENCE_MANUAL

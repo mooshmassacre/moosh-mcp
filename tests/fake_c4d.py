@@ -31,6 +31,11 @@ class RenderData(Node):
     """Its container is the only value here that an undo puts back."""
     def __init__(self):super().__init__("render data");self.data={}
     def GetDataInstance(self):return self
+    def __getitem__(self,key):return self.data.get(key)
+    def __setitem__(self,key,value):self.data[key]=value
+    def GetClone(self):
+        twin=RenderData();twin.doc=self.doc;twin.data=dict(self.data);return twin
+    def SetName(self,name):self.name=name
     def SetString(self,key,value):self.data[key]=value
     def GetString(self,key):return self.data.get(key,"")
 class Document:

@@ -1,4 +1,4 @@
-# Moosh MCP 0.12.0
+# Moosh MCP 0.12.1
 
 <img src="docs/images/moosh-mcp-banner.png" alt="Moosh MCP — independent local bridge for Cinema 4D" width="100%">
 
@@ -107,7 +107,7 @@ Read the [technical reference](docs/REFERENCE.md) for profiles, job progress, ro
 .venv/bin/python tests/smoke.py
 ```
 
-The 0.12.0 release passed all 19 offline suites on macOS, Windows and Linux. Opening a closed Cinema 4D, automatic start, undo, transform sampling, viewport capture, colors, draft and clay renders were checked live in Cinema 4D 2027 on Apple Silicon with 0.11.0 or earlier; saving, the larger batches, fur and studio of 0.12.0 were checked there without a window. The restart questions, forcing a real frozen Cinema 4D to restart, the full live self-test, Windows and Octane rendering remain pending; see the [validation checklist](docs/VALIDATION.md). Exact viewport pixels and Picture Viewer history are not exposed by the public Python SDK. Register official plugin IDs before redistribution.
+The 0.12.1 release passed all 20 offline suites on macOS, Windows and Linux. Opening a closed Cinema 4D, automatic start, undo, transform sampling, viewport capture, colors, draft and clay renders, saving, the larger batches, fur and studio were checked live in Cinema 4D 2027 on Apple Silicon with 0.12.0 or earlier; the render size fix of 0.12.1 was checked there without a window. The restart questions, forcing a real frozen Cinema 4D to restart, the full live self-test, Windows and Octane rendering remain pending; see the [validation checklist](docs/VALIDATION.md). Exact viewport pixels and Picture Viewer history are not exposed by the public Python SDK. Register official plugin IDs before redistribution.
 
 ## Roadmap
 
