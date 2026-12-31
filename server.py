@@ -38,7 +38,7 @@ CAT=json.loads((ROOT/"plugin/Moosh MCP/tools.json").read_text(encoding="utf-8"))
 WRITES={t["name"] for t in CAT if t["write"]}
 STATE=Path.home()/".moosh-c4d-mcp"
 CONFIG=STATE/"connection.json"
-VERSION="0.8.0"
+VERSION="0.9.0"
 PORT=5577
 PREVIEWS=("render_preview_image","capture_viewport")
 RENDER_FINAL=("finished","stopped","error","error2","removed")

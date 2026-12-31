@@ -4,7 +4,7 @@ import collections, hashlib, json, os, re, shutil, sys, time, uuid, queue, threa
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION="0.8.0"
+VERSION="0.9.0"
 PORT=5577
 # Private development IDs; obtain registered Plugin IDs before public distribution.
 TIMER_ID=1069781

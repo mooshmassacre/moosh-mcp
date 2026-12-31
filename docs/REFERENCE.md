@@ -75,6 +75,6 @@ The bridge listens only on 127.0.0.1:5577, uses a new token per session in a pri
 .venv/bin/python tests/smoke.py          # live, with the bridge running; reads only
 ```
 
-**Moosh MCP: Self Test (Temporary Scene)** runs inside Cinema 4D with the bridge stopped. It creates every object kind and checks edits, rollback, materials, animation, modeling, every file format and small renders in a temporary scene. It writes `self-test.json` and `self-test-render.json` to `~/.moosh-c4d-mcp`. Version 0.7.0 passed all 336 checks and 8 renders on macOS. Version 0.8.0 passed all 10 offline suites and was connected to Cinema 4D 2027.1.1 on Apple Silicon for read-only smoke checks; the full live self-test remains pending. See [production validation checklist](VALIDATION.md).
+**Moosh MCP: Self Test (Temporary Scene)** runs inside Cinema 4D with the bridge stopped. It creates every object kind and checks edits, rollback, materials, animation, modeling, every file format and small renders in a temporary scene. It writes `self-test.json` and `self-test-render.json` to `~/.moosh-c4d-mcp`. Version 0.7.0 passed all 336 checks and 8 renders on macOS. Version 0.8.0 passed all 10 offline suites and was connected to Cinema 4D 2027.1.1 on Apple Silicon for read-only smoke checks. Version 0.9.0 passed all 14 offline suites; the full live self-test remains pending. See [production validation checklist](VALIDATION.md).
 
 The workflow in `.github/workflows` runs all offline suites on Windows, macOS and Linux. They cover the portable code, not Cinema 4D itself.
