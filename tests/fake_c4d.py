@@ -1,0 +1,68 @@
+"""Minimal stand-in for the c4d module, so the bridge logic can be tested without Cinema 4D."""
+import importlib.machinery, importlib.util, sys, types, zlib
+from pathlib import Path
+
+ROOT=Path(__file__).resolve().parents[1]
+class Module(types.ModuleType):
+    """Unknown names become stable integers, like the constants of the real module."""
+    def __getattr__(self,name):
+        if name.startswith("__"):raise AttributeError(name)
+        value=zlib.crc32(name.encode())&0x7FFFFFFF
+        setattr(self,name,value);return value
+def cls(name,base=object):return type(name,(base,),{})
+class Node:
+    kind=1
+    def __init__(self,name=""):self.name=name;self.children=[];self.parent=None;self.doc=None
+    def GetName(self):return self.name
+    def GetType(self):return self.kind
+    def GetTypeName(self):return "Node"
+    def GetDocument(self):return self.doc
+    def IsAlive(self):return True
+    def FindUniqueID(self,_):return self.name.encode()
+    def _near(self,step):
+        family=self.parent.children if self.parent else (self.doc.objects if self.doc else [self])
+        i=family.index(self)+step
+        return family[i] if 0<=i<len(family) else None
+    def GetNext(self):return self._near(1)
+    def GetDown(self):return self.children[0] if self.children else None
+class Document:
+    """Records undo steps the way the bridge is expected to use them."""
+    def __init__(self):self.objects=[];self.steps=[];self.open=None;self.dirty=0
+    def StartUndo(self):assert self.open is None;self.open=[]
+    def AddUndo(self,kind,obj):self.open.append((kind,obj))
+    def EndUndo(self):
+        if self.open:self.steps.append(self.open)   # Cinema 4D records no empty step
+        self.open=None
+    def DoUndo(self):self.steps.pop();return True
+    def GetActiveRenderData(self):return "render data"
+    def GetActiveObject(self):return None
+    def GetFirstObject(self):return self.objects[0] if self.objects else None
+    def GetDirty(self,_):return self.dirty
+
+def load():
+    """Import a fresh copy of the plugin against the fake module."""
+    c4d=Module("c4d")
+    for n in ("Vector","Matrix","BaseTime","InExcludeData","BaseList2D","BaseMaterial","BaseTag","BaseContainer"):setattr(c4d,n,cls(n))
+    c4d.BaseObject=Node
+    c4d.PolygonObject=cls("PolygonObject",Node)
+    c4d.document=Document()
+    c4d.wakeups=0
+    def wake(_):c4d.wakeups+=1
+    c4d.SpecialEventAdd=wake
+    for n in ("EventAdd","StopAllThreads"):setattr(c4d,n,lambda *a:None)
+    c4d.CheckIsRunning=lambda _:False
+    c4d.GetC4DVersion=lambda:2027101
+    for sub in ("plugins","gui","documents","bitmaps","storage","utils","modules"):
+        m=Module("c4d."+sub);setattr(c4d,sub,m);sys.modules["c4d."+sub]=m
+    c4d.plugins.MessageData=cls("MessageData");c4d.plugins.CommandData=cls("CommandData")
+    c4d.gui.GeDialog=cls("GeDialog")
+    c4d.gui.GetInputState=lambda *a:False
+    for n in ("StatusSetText","StatusSetBar","StatusClear"):setattr(c4d.gui,n,lambda *a:None)
+    c4d.documents.GetActiveDocument=lambda:c4d.document
+    c4d.documents.GetFirstDocument=lambda:None
+    c4d.documents.LayerObject=cls("LayerObject")
+    sys.modules["c4d"]=c4d;sys.modules["maxon"]=Module("maxon")
+    loader=importlib.machinery.SourceFileLoader("moosh_bridge",str(ROOT/"plugin/Moosh MCP/moosh_bridge.pyp"))
+    plugin=importlib.util.module_from_spec(importlib.util.spec_from_loader("moosh_bridge",loader))
+    loader.exec_module(plugin)
+    return plugin,c4d

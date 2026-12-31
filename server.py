@@ -1,54 +1,164 @@
-import asyncio, json, time
+"""stdio MCP adapter: forwards tool calls to the bridge plugin inside Cinema 4D."""
+import asyncio, base64, json, os, time, uuid
 from pathlib import Path
-from urllib.request import Request,urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 from urllib.error import HTTPError, URLError
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp import types
 
 ROOT=Path(__file__).parent
-CAT=json.loads((ROOT/"plugin/Moosh MCP/tools.json").read_text())
-CONFIG=Path.home()/".moosh-c4d-mcp/connection.json"
-server=Server("moosh-mcp",version="0.5.2",instructions="Independent local Cinema 4D bridge. Start the plugin in Cinema 4D. Editing requires manual write access and never retries failed write operations.")
+CAT=json.loads((ROOT/"plugin/Moosh MCP/tools.json").read_text(encoding="utf-8"))
+WRITES={t["name"] for t in CAT if t["write"]}
+STATE=Path.home()/".moosh-c4d-mcp"
+CONFIG=STATE/"connection.json"
+VERSION="0.6.0"
+PORT=5577
+PREVIEWS=("render_preview_image","capture_viewport")
+RENDER_FINAL=("finished","stopped","error","error2","removed")
+MAX_IMAGE=4*1024*1024
+CLIENT={"id":uuid.uuid4().hex,"name":"","version":"","pid":os.getpid()}
+# The bridge is local: a configured system proxy must never see the token.
+HTTP=build_opener(ProxyHandler({}))
+server=Server("moosh-mcp",version=VERSION,instructions="Independent local Cinema 4D bridge. Start the plugin in Cinema 4D. Editing requires manual write access. Start with get_scene_summary; use apply_edits for several related edits; look at the result with capture_viewport or render_preview_image. After a timeout call get_request_status or list_jobs before repeating anything.")
+
+class Busy(RuntimeError):
+    """Cinema 4D did not start the call; nothing was executed."""
+class Pending(RuntimeError):
+    """The call reached the bridge, but its outcome is not known yet."""
+
+def post(name,args,rid=None,timeout=12):
+    try:conf=json.loads(CONFIG.read_text(encoding="utf-8"))
+    except FileNotFoundError:raise RuntimeError("Start Moosh MCP (Read Only) in Cinema 4D first") from None
+    if conf.get("host")!="127.0.0.1" or conf.get("port")!=PORT:raise RuntimeError("Unexpected endpoint")
+    body={"name":name,"arguments":args,"client":CLIENT}
+    if rid:body["request_id"]=rid
+    req=Request(f"http://127.0.0.1:{PORT}/rpc",data=json.dumps(body,allow_nan=False).encode(),headers={"Authorization":"Bearer "+conf["token"],"Content-Type":"application/json"})
+    try:
+        with HTTP.open(req,timeout=timeout) as res:status,raw=res.status,res.read()
+    except HTTPError as exc:status,raw=exc.code,exc.read()
+    except URLError as exc:
+        if isinstance(exc.reason,ConnectionRefusedError):raise RuntimeError("Cinema 4D is not listening. Open it and run Moosh MCP: Start (Read Only).") from None
+        raise Pending(str(exc.reason)) from None
+    except OSError as exc:raise Pending(str(exc) or type(exc).__name__) from None
+    try:answer=json.loads(raw)
+    except ValueError:raise RuntimeError(f"Bridge answered HTTP {status} without a readable message") from None
+    if answer.get("ok") is True:return answer.get("result")
+    message=answer.get("error") or f"HTTP {status}"
+    if status==202:raise Pending(message)
+    if status==504:raise Busy(message)
+    if status==401:raise RuntimeError("The bridge rejected this session's token. Restart Moosh MCP in Cinema 4D.")
+    raise RuntimeError(message)
+
+def invoke(name,args,rid=None,wait=600,report=None):
+    """Run one call. A lost or slow answer is looked up by ID; the call is never sent twice."""
+    rid=rid or uuid.uuid4().hex
+    try:return post(name,args,rid)
+    except Pending as exc:reason=str(exc)
+    deadline=time.monotonic()+wait;unknown=0
+    while time.monotonic()<deadline:
+        time.sleep(0.5)
+        try:state=post("get_request_status",{"request_id":rid})
+        except Pending:continue
+        if state["state"]=="finished":return state["result"]
+        if state["state"]=="error":raise RuntimeError(state["error"])
+        if state["state"]=="expired":raise Busy(state["instruction"])
+        if state["state"]=="unknown":
+            unknown+=1
+            if unknown>=3:
+                if name not in WRITES:raise RuntimeError(f"No answer from Cinema 4D ({reason}). This was a read; it is safe to repeat.")
+                raise RuntimeError(f"No answer from Cinema 4D ({reason}) and the bridge does not know request {rid}. Inspect the scene before repeating this edit.")
+        elif report:report(None,f"{name}: {state['state']}, {state['elapsed_seconds']:.0f} s")
+    raise RuntimeError(f"{name} is still running in Cinema 4D. Poll get_request_status with request_id {rid}; do not send it again.")
+
+def remember_client():
+    try:info=server.request_context.session.client_params.clientInfo
+    except (LookupError,AttributeError):return
+    CLIENT.update(name=info.name,version=info.version)
+
+def reporter():
+    """Function that sends MCP progress notifications, or None when the client asked for none."""
+    ctx=server.request_context;token=ctx.meta.progressToken if ctx.meta else None
+    if token is None:return None
+    loop=asyncio.get_running_loop();last=[0.0]
+    def report(fraction,message):
+        last[0]=max(last[0]+1e-6,fraction or 0.0)   # the protocol requires increasing values
+        asyncio.run_coroutine_threadsafe(ctx.session.send_progress_notification(token,last[0],1.0,message),loop)
+    return report
+
+async def poll(name,args,ready,seconds,interval,describe,report):
+    """Poll a job until ready(status) or the time is up. Returns (done, last status)."""
+    deadline=time.monotonic()+seconds;status=None
+    while time.monotonic()<deadline:
+        await asyncio.sleep(interval)
+        try:status=await asyncio.to_thread(post,name,args)
+        except (Busy,Pending):continue
+        if ready(status):return True,status
+        if report:report(*describe(status))
+    return False,status
+
+async def wait_render(job,seconds,report):
+    done,status=await poll("get_render_status",{"job_id":job["job_id"]},lambda s:s["jobs"][0]["state"] in RENDER_FINAL,seconds,0.5,
+        lambda s:(s["jobs"][0]["progress"],f"render {s['jobs'][0]['state']}, {s['jobs'][0]['frames_done']}/{s['jobs'][0]['frames_total']} frames"),report)
+    last=status["jobs"][0] if status else job
+    if not done:return False,{**last,"instruction":"Still rendering. Poll get_render_status, then get_render_image; do not start a duplicate"}
+    if last["state"]!="finished" or not last["files"]:raise RuntimeError("Render did not produce verified output: "+json.dumps(last,ensure_ascii=False))
+    return True,last
+
+def load_image(args):
+    """Fetch a render as MCP image content. Only files the bridge wrote to its preview folder are read."""
+    size=args.get("max_size",1024)
+    while True:
+        info=invoke("get_render_image",{**args,"max_size":size})
+        path=Path(info["image_path"]).resolve()
+        if path.parent!=(STATE/"previews").resolve():raise RuntimeError("Unexpected preview location")
+        data=path.read_bytes()
+        if len(data)<=MAX_IMAGE:break
+        if size<=128:raise RuntimeError("Preview image is too large to return")
+        size//=2
+    info.pop("image_path")
+    return info,types.ImageContent(type="image",data=base64.b64encode(data).decode(),mimeType="image/png")
+
 @server.list_tools()
 async def list_tools():
-    return [types.Tool(name=t["name"],title=t["title"],description=t["description"],inputSchema=t["inputSchema"],annotations=types.ToolAnnotations(readOnlyHint=not t["write"],destructiveHint=False if not t["write"] else True,idempotentHint=not t["write"],openWorldHint=False)) for t in CAT]
-def invoke(name,args):
-    try:
-        conf=json.loads(CONFIG.read_text())
-        if conf.get("host")!="127.0.0.1" or conf.get("port")!=5577:raise ValueError("Unexpected endpoint")
-        body=json.dumps({"name":name,"arguments":args},allow_nan=False).encode()
-        req=Request("http://127.0.0.1:5577/rpc",data=body,headers={"Authorization":"Bearer "+conf["token"],"Content-Type":"application/json"})
-        with urlopen(req,timeout=12) as res:answer=json.load(res)
-        if answer.get("ok") is not True:raise RuntimeError(answer.get("error","Bridge failed"))
-        return answer["result"]
-    except FileNotFoundError:raise RuntimeError("Start Moosh MCP (Read Only) in Cinema 4D first")
-    except (HTTPError,URLError) as exc:raise RuntimeError(f"Local bridge unavailable: {exc}. Do not retry a failed edit without checking scene.")
+    remember_client()
+    return [types.Tool(name=t["name"],title=t["title"],description=t["description"],inputSchema=t["inputSchema"],annotations=types.ToolAnnotations(readOnlyHint=not t["write"],destructiveHint=t["write"],idempotentHint=not t["write"],openWorldHint=False)) for t in CAT]
+
 @server.call_tool()
 async def call_tool(name,arguments):
-    result=await asyncio.to_thread(invoke,name,arguments or {})
+    remember_client()
+    args=dict(arguments or {});report=reporter();images=[]
+    rid=args.pop("request_id",None) if name in WRITES else None
+    if name=="get_render_image":
+        result,image=await asyncio.to_thread(load_image,args);images=[image]
+    else:result=await asyncio.to_thread(invoke,name,args,rid,600,report)
     if name=="exec_python":
-        deadline=time.monotonic()+120
-        while time.monotonic()<deadline:
-            await asyncio.sleep(0.4)
-            status=await asyncio.to_thread(invoke,"get_python_status",{"job_id":result["job_id"]})
-            if status["state"] in ("finished","error","cancelled"):
-                result=status
-                break
-        else:result={**result,"state":"still_running","instruction":"Poll get_python_status; do not submit a duplicate"}
-    if name=="render_to_file_blocking":
-        deadline=time.monotonic()+300
-        while time.monotonic()<deadline:
-            await asyncio.sleep(1)
-            status=await asyncio.to_thread(invoke,"get_render_status",{"job_id":result["job_id"]})
-            job=status["jobs"][0]
-            if job["state"] in ("finished","stopped","error","error2","removed"):
-                result=job
-                if job["state"]!="finished" or not job["files"]:raise RuntimeError("Render did not produce verified output: "+json.dumps(job))
-                break
-        else:result={**result,"state":"still_running","instruction":"Poll get_render_status; do not start a duplicate"}
-    return [types.TextContent(type="text",text=json.dumps(result,ensure_ascii=False,indent=2))]
+        done,status=await poll("get_python_status",{"job_id":result["job_id"]},lambda s:s["state"] in ("finished","error","cancelled"),120,0.3,
+            lambda s:(s["progress"],s["message"] or f"script {s['state']}"),report)
+        result=status or result
+        if not done:result={**result,"instruction":"Still running. Poll get_python_status; do not submit a duplicate"}
+    if name in PREVIEWS or name=="render_to_file_blocking":
+        done,result=await wait_render(result,300,report)
+        if done:
+            info,image=await asyncio.to_thread(load_image,{"job_id":result["job_id"]});images=[image]
+            result={**result,"shown_size":[info["width"],info["height"]]}
+    return [types.TextContent(type="text",text=json.dumps(result,ensure_ascii=False,indent=2)),*images]
+
+async def heartbeat():
+    """Keeps this client listed in the Cinema 4D panel."""
+    while True:
+        if CLIENT["name"] and CONFIG.exists():
+            try:await asyncio.to_thread(post,"client_hello",{},None,3)
+            except Exception:pass
+        await asyncio.sleep(10)
+
 async def main():
-    async with stdio_server() as (r,w):
-        await server.run(r,w,server.create_initialization_options())
+    beat=asyncio.create_task(heartbeat())
+    try:
+        async with stdio_server() as (r,w):
+            await server.run(r,w,server.create_initialization_options())
+    finally:
+        beat.cancel()
+        try:post("client_bye",{},None,1)
+        except Exception:pass
 if __name__=="__main__":asyncio.run(main())
