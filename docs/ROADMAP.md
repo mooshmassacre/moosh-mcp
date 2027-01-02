@@ -2,7 +2,7 @@
 
 Moosh MCP should let you direct a scene, not only edit its parameters: describe a look, a light or a movement, see the result, and correct it. It stays local, undoable and built on the public Cinema 4D SDK.
 
-This is a direction, not a promise of dates. Much of it comes from real work: modeling product shots, building the DropletForge plugin, and rendering with Redshift and Octane on macOS and Windows.
+This is a direction, not a promise of dates. Much of it comes from real work: modeling product shots, and rendering with Redshift and Octane on macOS and Windows.
 
 - **[x]** is published.
 - **Next version** is built and tested, but not published yet.
@@ -33,8 +33,6 @@ Small tools that most of the ideas below need.
 - [ ] **Building helpers:** a plate with holes, a tube along a path, a lathe profile, SVG import with holes, text on a curved surface, child order and local position on creation, smooth shading on new primitives, and name suggestions for unknown parameters.
 
 ## 3. Scene Nodes
-
-Found while building the DropletForge plugin.
 
 - [ ] **Read and edit graphs:** nodes, ports, values and wires, as already possible for node materials and XPresso.
 - [ ] **Find nodes:** search the assets with their ports, types and defaults, and see how a ready-made one is wired inside.
